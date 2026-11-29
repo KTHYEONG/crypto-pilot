@@ -20,6 +20,7 @@ from src.common.errors import ProvisioningError
 class RuntimeEnvKey:
     target: str
     sources: tuple[str, ...]
+    optional: bool = False
 
 
 RUNTIME_ENV_SPEC: tuple[RuntimeEnvKey, ...] = (
@@ -30,6 +31,33 @@ RUNTIME_ENV_SPEC: tuple[RuntimeEnvKey, ...] = (
     RuntimeEnvKey(
         target="LIVE_ALERT_GMAIL_APP_PASSWORD",
         sources=("LIVE_ALERT_GMAIL_APP_PASSWORD", "ALERT_GMAIL_APP_PASSWORD"),
+    ),
+    RuntimeEnvKey(
+        target="LIVE_ALERT_DISCORD_WEBHOOK_CRITICAL",
+        sources=(
+            "LIVE_ALERT_DISCORD_WEBHOOK_CRITICAL",
+            "ALERT_DISCORD_WEBHOOK_CRITICAL",
+            "QUANTOPS_SERVER_DISCORD_WEBHOOK_CRITICAL",
+        ),
+        optional=True,
+    ),
+    RuntimeEnvKey(
+        target="LIVE_ALERT_DISCORD_WEBHOOK_OPS",
+        sources=(
+            "LIVE_ALERT_DISCORD_WEBHOOK_OPS",
+            "ALERT_DISCORD_WEBHOOK_OPS",
+            "QUANTOPS_SERVER_DISCORD_WEBHOOK_OPS",
+        ),
+        optional=True,
+    ),
+    RuntimeEnvKey(
+        target="LIVE_ALERT_DISCORD_WEBHOOK_API",
+        sources=(
+            "LIVE_ALERT_DISCORD_WEBHOOK_API",
+            "ALERT_DISCORD_WEBHOOK_API",
+            "QUANTOPS_SERVER_DISCORD_WEBHOOK_API",
+        ),
+        optional=True,
     ),
     RuntimeEnvKey(target="LIVE_ORDER_API_KEY", sources=("LIVE_ORDER_API_KEY",)),
     RuntimeEnvKey(target="LIVE_ORDER_API_SECRET", sources=("LIVE_ORDER_API_SECRET",)),
@@ -92,6 +120,8 @@ def build_runtime_fragment(source_path: Path) -> str:
                 value = candidate
                 break
         if not value:
+            if key.optional:
+                continue
             raise ProvisioningError(f"missing runtime secret for key: {key.target}")
         lines.append(f"{key.target}={value}")
     return "\n".join(lines) + "\n"

@@ -171,6 +171,9 @@ class LiveSettings(BaseSettings):
     tax_reconcile_per_fill_tolerance: Decimal = Decimal("0.00000001")
     # Venue amounts are 8-decimal strings: allow one unit of rounding per aggregated fill.
     alert_webhook_url: str | None = None
+    alert_discord_webhook_critical: SecretStr | None = None
+    alert_discord_webhook_ops: SecretStr | None = None
+    alert_discord_webhook_api: SecretStr | None = None
     alert_gmail_user: str | None = None
     alert_gmail_app_password: SecretStr | None = None
     alert_outbox_path: str | None = None

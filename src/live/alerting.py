@@ -36,6 +36,59 @@ def event_severity(event: str) -> str:
     return str(info.get("severity_label", "CRITICAL"))
 
 
+def _secret_str_value(raw: Any) -> str:
+    if raw is None:
+        return ""
+    if hasattr(raw, "get_secret_value"):
+        return str(raw.get_secret_value() or "").strip()
+    return str(raw).strip()
+
+
+def _discord_config_from_settings(settings: Any) -> Any:
+    from src.live.host_alert_contract import DiscordConfig, is_valid_discord_webhook_url
+
+    legacy = _secret_str_value(getattr(settings, "alert_webhook_url", None))
+    legacy_discord = legacy if is_valid_discord_webhook_url(legacy) else ""
+    critical = _secret_str_value(getattr(settings, "alert_discord_webhook_critical", None)) or legacy_discord
+    ops = _secret_str_value(getattr(settings, "alert_discord_webhook_ops", None)) or critical
+    api = _secret_str_value(getattr(settings, "alert_discord_webhook_api", None)) or ops
+    return DiscordConfig(critical_url=critical, ops_url=ops, api_url=api)
+
+
+def _has_discord_webhooks(settings: Any) -> bool:
+    cfg = _discord_config_from_settings(settings)
+    return bool(cfg.critical_url or cfg.ops_url or cfg.api_url)
+
+
+def _build_crypto_alert_card(
+    *,
+    event: str,
+    detail: str,
+    now: pd.Timestamp,
+) -> Any:
+    from src.live.host_alert_contract import AlertCard, classify_tier
+
+    info = EVENT_INFO.get(event, {**UNREGISTERED_EVENT_INFO, "title": event})
+    severity = str(info.get("severity_label", "CRITICAL"))
+    resolved = event.endswith("_recovered") or event == "ledger_resynced"
+    tier = classify_tier("crypto", event, resolved=resolved, ops_only=(severity != "CRITICAL"))
+    try:
+        occurred = pd.Timestamp(now).to_pydatetime()
+    except Exception:  # noqa: BLE001
+        occurred = None
+    return AlertCard(
+        project="crypto",
+        summary=str(info.get("title", event)),
+        tier=tier,
+        situation=str(info.get("impact", event)),
+        auto_action="데몬 자동 감시 및 아웃박스 재시도 유지 중",
+        operator_action=str(info.get("action", "live status 및 데몬 로그 확인")).splitlines()[0],
+        cause_hint=str(detail or ""),
+        occurred_at=occurred,
+        resolved=resolved,
+    )
+
+
 def post_alert(
     webhook_url: str | None,
     *,
@@ -46,6 +99,22 @@ def post_alert(
 ) -> bool:
     if not webhook_url:
         return False
+    from src.live.host_alert_contract import (
+        AlertTier,
+        build_discord_embed,
+        is_valid_discord_webhook_url,
+        send_discord_webhook,
+    )
+
+    if is_valid_discord_webhook_url(webhook_url):
+        card = _build_crypto_alert_card(event=event, detail=detail, now=now)
+        label = "Discord + Gmail" if card.tier is AlertTier.P0_EMERGENCY else "Discord 전용"
+        embed = build_discord_embed(card, delivery_label=label)
+        res = send_discord_webhook(webhook_url, embed, timeout_s=float(ALERT_WEBHOOK_TIMEOUT_S))
+        if not res.ok:
+            logger.warning("[SYS] alert discord webhook failed event=%s error=%s", event, res.error_code)
+        return res.ok
+
     try:
         dt_iso = pd.Timestamp(decision_time).isoformat() if decision_time is not None else None
         ts_iso = pd.Timestamp(now).isoformat()
@@ -543,10 +612,14 @@ def drain_alerts(settings: Any, *, now: pd.Timestamp, blocking: bool = True) -> 
         return DrainReport(attempted=0, completed=0, expired=0, pending=0)
 
 
+_DISCORD_FALLBACK_AGE_S: float = 900.0
+_DISCORD_FALLBACK_ATTEMPTS: int = 3
+
+
 def _configured_channels(settings: Any) -> frozenset[AlertChannel]:
 
     channels: set[AlertChannel] = set()
-    if getattr(settings, "alert_webhook_url", None):
+    if getattr(settings, "alert_webhook_url", None) or _has_discord_webhooks(settings):
         channels.add("webhook")
     if getattr(settings, "alert_gmail_user", None) and getattr(settings, "alert_gmail_app_password", None) is not None:
         channels.add("email")
@@ -554,8 +627,22 @@ def _configured_channels(settings: Any) -> frozenset[AlertChannel]:
 
 
 def _deliver_record(settings: Any, record: Any, channel: str, now: pd.Timestamp) -> bool:
+    from src.live.host_alert_contract import (
+        AlertTier,
+        build_discord_embed,
+        discord_route_for_tier,
+        send_discord_webhook,
+    )
+
     try:
         if channel == "webhook":
+            if _has_discord_webhooks(settings):
+                card = _build_crypto_alert_card(event=record.event, detail=record.detail, now=now)
+                route = discord_route_for_tier(card.tier)
+                url = _discord_config_from_settings(settings).url_for(route)
+                label = "Discord + Gmail" if card.tier is AlertTier.P0_EMERGENCY else "Discord 전용"
+                res = send_discord_webhook(url, build_discord_embed(card, delivery_label=label), timeout_s=float(ALERT_WEBHOOK_TIMEOUT_S))
+                return res.ok
             return bool(
                 post_alert(
                     settings.alert_webhook_url,
@@ -566,7 +653,21 @@ def _deliver_record(settings: Any, record: Any, channel: str, now: pd.Timestamp)
                 )
             )
         if channel == "email":
-            if str(record.severity) not in EMAIL_SEVERITIES:
+            if _has_discord_webhooks(settings):
+                card = _build_crypto_alert_card(event=record.event, detail=record.detail, now=now)
+                if card.tier in (AlertTier.P2_OPS, AlertTier.P3_API):
+                    logger.info("[SYS] alert email suppressed event=%s tier=%s", record.event, card.tier.value)
+                    return True
+                if card.tier is AlertTier.P1_CRITICAL:
+                    webhook_pending = "webhook" in getattr(record, "pending_channels", frozenset())
+                    if not webhook_pending:
+                        logger.info("[SYS] alert email suppressed event=%s tier=P1 reason=discord_delivered", record.event)
+                        return True
+                    age_s = (pd.Timestamp(now) - pd.Timestamp(record.created_at)).total_seconds()
+                    attempts = int(getattr(record, "attempts", 0))
+                    if age_s < _DISCORD_FALLBACK_AGE_S and attempts < _DISCORD_FALLBACK_ATTEMPTS:
+                        return False
+            elif str(record.severity) not in EMAIL_SEVERITIES:
                 # Policy-suppressed, not failed: the record stays durable in the outbox and log only.
                 logger.info("[SYS] alert email suppressed event=%s severity=%s", record.event, record.severity)
                 return True
