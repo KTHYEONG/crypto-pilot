@@ -270,12 +270,14 @@ class BinanceVisionDownloader:
             self.logger.warning("Failed to list object keys for prefix %s: %s", prefix, e)
             return None
 
-    def list_objects(self, *, prefix: str, timeout: int | None = None) -> list[BucketObject] | None:
-        """List objects with ETag and size, returning None on any listing or entry failure."""
+    def list_objects(
+        self, *, prefix: str, marker: str | None = None, timeout: int | None = None
+    ) -> list[BucketObject] | None:
+        """List objects under ``prefix`` strictly after ``marker`` with ETag and size; None on any failure."""
         ns = _S3_NS
         try:
             objects: set[BucketObject] = set()
-            for root in self._listing_pages(prefix=prefix, timeout=timeout):
+            for root in self._listing_pages(prefix=prefix, timeout=timeout, marker=marker):
                 for contents in root.findall(f".//{ns}Contents"):
                     key = _child_text(contents, f"{ns}Key")
                     etag = _child_text(contents, f"{ns}ETag").strip('"')
@@ -340,9 +342,10 @@ class BinanceVisionDownloader:
             attempt += 1
             time.sleep(backoff)
 
-    def _listing_pages(self, *, prefix: str, timeout: int | None) -> Iterator[ElementTree.Element]:
-        """Yield each S3 ListObjects page for ``prefix``; raises on a transport or stalled-marker failure."""
-        marker: str | None = None
+    def _listing_pages(
+        self, *, prefix: str, timeout: int | None, marker: str | None = None
+    ) -> Iterator[ElementTree.Element]:
+        """Yield each S3 ListObjects page for ``prefix`` from ``marker``; raises on a transport or stalled-marker failure."""
         while True:
             params: dict[str, str] = {"prefix": prefix}
             if marker is not None:

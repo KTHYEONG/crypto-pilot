@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 _MIRROR_BUCKET_PREFIX = "data/futures/um"
 _KLINE_INFIX = "1m/"
+DAILY_CUTOVER_MONTH: Final = "2026-12"
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +19,17 @@ class MirrorDataset:
     columns: tuple[str, ...]
     text_columns: frozenset[str]
     id_residual: bool = False
+    daily_from: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.daily_from is not None and self.cadence == "daily":
+            raise ValueError(f"{self.name}: daily_from requires a monthly-cadence dataset")
+
+    @property
+    def daily_root(self) -> str | None:
+        if self.daily_from is None:
+            return None
+        return f"{_MIRROR_BUCKET_PREFIX}/daily/{self.name}/"
 
 
 def _dataset(
@@ -29,6 +41,7 @@ def _dataset(
     *,
     key_infix: str = "",
     id_residual: bool = False,
+    daily_from: str | None = None,
 ) -> MirrorDataset:
     return MirrorDataset(
         name=name,
@@ -39,6 +52,7 @@ def _dataset(
         columns=columns,
         text_columns=text_columns,
         id_residual=id_residual,
+        daily_from=daily_from,
     )
 
 
@@ -82,10 +96,31 @@ MIRROR_DATASET_SPECS: Mapping[str, MirrorDataset] = {
             "month",
             ("calc_time", "funding_interval_hours", "last_funding_rate"),
         ),
-        _dataset("klines", "monthly", "month", _KLINE_COLUMNS, key_infix=_KLINE_INFIX),
-        _dataset("markPriceKlines", "monthly", "month", _KLINE_COLUMNS, key_infix=_KLINE_INFIX),
-        _dataset("indexPriceKlines", "monthly", "month", _KLINE_COLUMNS, key_infix=_KLINE_INFIX),
-        _dataset("premiumIndexKlines", "monthly", "month", _KLINE_COLUMNS, key_infix=_KLINE_INFIX),
+        _dataset("klines", "monthly", "month", _KLINE_COLUMNS, key_infix=_KLINE_INFIX, daily_from=DAILY_CUTOVER_MONTH),
+        _dataset(
+            "markPriceKlines",
+            "monthly",
+            "month",
+            _KLINE_COLUMNS,
+            key_infix=_KLINE_INFIX,
+            daily_from=DAILY_CUTOVER_MONTH,
+        ),
+        _dataset(
+            "indexPriceKlines",
+            "monthly",
+            "month",
+            _KLINE_COLUMNS,
+            key_infix=_KLINE_INFIX,
+            daily_from=DAILY_CUTOVER_MONTH,
+        ),
+        _dataset(
+            "premiumIndexKlines",
+            "monthly",
+            "month",
+            _KLINE_COLUMNS,
+            key_infix=_KLINE_INFIX,
+            daily_from=DAILY_CUTOVER_MONTH,
+        ),
         _dataset(
             "bookDepth",
             "daily",
@@ -108,8 +143,9 @@ MIRROR_DATASET_SPECS: Mapping[str, MirrorDataset] = {
             ),
             frozenset({"is_buyer_maker"}),
             id_residual=True,
+            daily_from=DAILY_CUTOVER_MONTH,
         ),
     )
 }
 
-MIRROR_DEFAULT_DATASETS: tuple[str, ...] = tuple(name for name in MIRROR_DATASET_SPECS if name != "aggTrades")
+MIRROR_DEFAULT_DATASETS: tuple[str, ...] = tuple(MIRROR_DATASET_SPECS)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -24,6 +25,7 @@ from src.market_data.mirror.status import update_status
 
 logger = logging.getLogger("MirrorBuild")
 _VANISHED_LOG = "vanished.jsonl"
+_DAILY_GAP_LOG = "daily_gaps.jsonl"
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,37 +85,63 @@ def _listing(
     return ok, refs, listed_at
 
 
-def _period_end(dataset: MirrorDataset, period: str) -> date:
-    if dataset.cadence == "daily":
+def _period_end(period: str) -> date:
+    if len(period) == len("YYYY-MM-DD"):
         return date.fromisoformat(period)
     year, month = (int(part) for part in period.split("-"))
     following = date(year + (month // 12), month % 12 + 1, 1)
     return following - timedelta(days=1)
 
 
+def _log_fresh(
+    config: MirrorConfig, log: str, dataset: str, keys: Sequence[str], now: datetime, seen: set[tuple[str, str]]
+) -> int:
+    """Append the not yet reported ``keys`` to a status log and return how many there were."""
+    fresh = [key for key in keys if (dataset, key) not in seen]
+    if fresh:
+        config.status_dir.mkdir(parents=True, exist_ok=True)
+        with (config.status_dir / log).open("a", encoding="utf-8") as handle:
+            for key in fresh:
+                handle.write(json.dumps({"dataset": dataset, "key": key, "detected_at": now.isoformat()}) + "\n")
+                seen.add((dataset, key))
+    return len(fresh)
+
+
+def _stalled(config: MirrorConfig, dataset: MirrorDataset, latest_period: str, today: date) -> bool:
+    """Staleness of the newest listed source; once the cutover starts, daily publication is what is expected."""
+    end = _period_end(latest_period)
+    daily = len(latest_period) == len("YYYY-MM-DD")
+    if dataset.daily_from is not None:
+        cutover = date.fromisoformat(f"{dataset.daily_from}-01")
+        if today >= cutover:
+            end, daily = max(end, cutover - timedelta(days=1)), True
+    return (today - end).days > (config.stalled_daily_days if daily else config.stalled_monthly_days)
+
+
 def _report_anomalies(
-    config: MirrorConfig, plan: DatasetPlan, dataset: MirrorDataset, now: datetime, seen: set[tuple[str, str]]
+    config: MirrorConfig,
+    plan: DatasetPlan,
+    dataset: MirrorDataset,
+    now: datetime,
+    seen_vanished: set[tuple[str, str]],
+    seen_gaps: set[tuple[str, str]],
 ) -> list[str]:
     anomalies: list[str] = []
     if not plan.listing_ok:
         return anomalies
-    fresh = [key for key in plan.vanished_keys if (dataset.name, key) not in seen]
-    if fresh:
-        config.status_dir.mkdir(parents=True, exist_ok=True)
-        with (config.status_dir / _VANISHED_LOG).open("a", encoding="utf-8") as handle:
-            for key in fresh:
-                handle.write(json.dumps({"dataset": dataset.name, "key": key, "detected_at": now.isoformat()}) + "\n")
-                seen.add((dataset.name, key))
-        anomalies.append(f"vanished_upstream:{dataset.name}:{len(fresh)}")
-    if plan.latest_period is not None:
-        threshold = config.stalled_daily_days if dataset.cadence == "daily" else config.stalled_monthly_days
-        if (now.date() - _period_end(dataset, plan.latest_period)).days > threshold:
-            anomalies.append(f"upstream_stalled:{dataset.name}:{plan.latest_period}")
+    vanished = _log_fresh(config, _VANISHED_LOG, dataset.name, plan.vanished_keys, now, seen_vanished)
+    if vanished:
+        anomalies.append(f"vanished_upstream:{dataset.name}:{vanished}")
+    gaps = _log_fresh(config, _DAILY_GAP_LOG, dataset.name, plan.daily_gaps, now, seen_gaps)
+    if gaps:
+        anomalies.append(f"daily_gap:{dataset.name}:{gaps}")
+    if plan.latest_period is not None and _stalled(config, dataset, plan.latest_period, now.date()):
+        anomalies.append(f"upstream_stalled:{dataset.name}:{plan.latest_period}")
     return anomalies
 
 
-def _seen_vanished(config: MirrorConfig) -> set[tuple[str, str]]:
-    path = config.status_dir / _VANISHED_LOG
+def _seen_keys(config: MirrorConfig, log: str) -> set[tuple[str, str]]:
+    path = config.status_dir / log
     if not path.exists():
         return set()
     seen: set[tuple[str, str]] = set()
@@ -155,6 +183,7 @@ def plan_datasets(downloader: BinanceVisionDownloader, config: MirrorConfig, *, 
             mirrored=summary.mirrored,
             today=now.date(),
             close_grace_days=config.close_grace_days,
+            batch_end_days=config.daily_batch_end_days,
             listed_at=listed_at,
         )
     return MirrorPlans(plans, tuple(listing_failed), committed_bytes)
@@ -185,9 +214,12 @@ def build_chunk(
         outbox_bytes=_outbox_bytes(config),
     )
     anomalies: list[str] = []
-    seen_vanished = _seen_vanished(config)
+    seen_vanished = _seen_keys(config, _VANISHED_LOG)
+    seen_gaps = _seen_keys(config, _DAILY_GAP_LOG)
     for name in config.datasets:
-        anomalies.extend(_report_anomalies(config, plans[name], MIRROR_DATASET_SPECS[name], now, seen_vanished))
+        anomalies.extend(
+            _report_anomalies(config, plans[name], MIRROR_DATASET_SPECS[name], now, seen_vanished, seen_gaps)
+        )
 
     pending_by_dataset = {name: sum(len(p.sources) for p in plan.partitions) for name, plan in plans.items()}
     pending_total = sum(pending_by_dataset.values())

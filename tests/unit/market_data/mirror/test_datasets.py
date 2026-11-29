@@ -1,11 +1,32 @@
 from __future__ import annotations
 
-from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS, MIRROR_DEFAULT_DATASETS
+import dataclasses
+
+import pytest
+
+from src.market_data.mirror.datasets import (
+    DAILY_CUTOVER_MONTH,
+    MIRROR_DATASET_SPECS,
+    MIRROR_DEFAULT_DATASETS,
+)
 
 
-def test_default_datasets_exclude_only_aggtrades() -> None:
-    assert tuple(name for name in MIRROR_DATASET_SPECS if name != "aggTrades") == MIRROR_DEFAULT_DATASETS
-    assert "aggTrades" in MIRROR_DATASET_SPECS
+def test_default_datasets_include_all_in_spec_order() -> None:
+    assert tuple(MIRROR_DATASET_SPECS) == MIRROR_DEFAULT_DATASETS
+    assert MIRROR_DEFAULT_DATASETS[-1] == "aggTrades"
+
+
+def test_cutover_only_on_monthly_kline_and_trade_datasets() -> None:
+    cutover = {name for name, spec in MIRROR_DATASET_SPECS.items() if spec.daily_from is not None}
+    assert cutover == {"klines", "markPriceKlines", "indexPriceKlines", "premiumIndexKlines", "aggTrades"}
+    for name in cutover:
+        spec = MIRROR_DATASET_SPECS[name]
+        assert spec.daily_from == DAILY_CUTOVER_MONTH
+        assert spec.daily_root == f"data/futures/um/daily/{name}/"
+    for name in ("fundingRate", "metrics", "bookDepth"):
+        assert MIRROR_DATASET_SPECS[name].daily_root is None
+    with pytest.raises(ValueError, match="daily_from"):
+        dataclasses.replace(MIRROR_DATASET_SPECS["bookDepth"], daily_from=DAILY_CUTOVER_MONTH)
 
 
 def test_bucket_roots_follow_cadence_and_name() -> None:

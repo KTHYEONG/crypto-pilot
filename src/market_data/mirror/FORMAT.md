@@ -18,6 +18,10 @@ object only adds sources.
   `partition` is the symbol for `bookDepth` and `aggTrades`, and `ALL` (many
   symbols packed together) for the other datasets. A month may have several
   objects.
+- Upstream source per dataset: `fundingRate` always comes from the monthly tree;
+  the kline families and `aggTrades` use monthly zips before 2026-12 and daily
+  zips from 2026-12; `metrics` and `bookDepth` are daily. A month commonly has
+  several objects, since daily sources are batched.
 - `objects/verbatim/<dataset>/<YYYY-MM>/<zip name>-<id>.zip`: untouched official zips.
 - `index/<same path without objects/, extension replaced by .json.zst>`: one
   index file (sidecar) per object. An object without a sidecar is an incomplete
@@ -106,7 +110,7 @@ Each entry of `sources`:
 | `key` | Binance Vision bucket key of the official zip |
 | `etag` | upstream ETag when it was mirrored; one key can appear again with a newer ETag |
 | `zip_sha256` | sha256 of the official zip |
-| `symbol`, `period` | symbol and `YYYY-MM-DD` or `YYYY-MM` |
+| `symbol`, `period` | symbol and `YYYY-MM-DD` (daily tree) or `YYYY-MM` (monthly tree) |
 | `source_index` | value of `__source` for this CSV inside the object |
 | `storage` | `columnar` or `verbatim` |
 | `header_line` | CSV header line, or null for a headerless CSV |

@@ -6,17 +6,19 @@ from pathlib import Path
 from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS, MIRROR_DEFAULT_DATASETS
 
 _DOWNLOAD_WORKERS_RANGE = range(1, 9)
+_MAX_BATCH_END_DAY = 27
 
 
 @dataclass(frozen=True, slots=True)
 class MirrorConfig:
     root: Path
     datasets: tuple[str, ...] = MIRROR_DEFAULT_DATASETS
-    drive_budget_gib: int = 250
+    drive_budget_gib: int = 600
     drive_free_floor_gib: int = 1024
     local_free_floor_gib: int = 30
     outbox_cap_gib: int = 2
-    close_grace_days: int = 5
+    close_grace_days: int = 2
+    daily_batch_end_days: tuple[int, ...] = (7, 14, 21)
     listing_max_age_hours: int = 12
     download_workers: int = 4
     verbatim_max_fraction: float = 0.01
@@ -53,6 +55,17 @@ class MirrorConfig:
             raise ValueError(f"download_workers must be within 1..8, got {self.download_workers}")
         if not 0.0 <= self.verbatim_max_fraction <= 1.0:
             raise ValueError(f"verbatim_max_fraction must be within [0, 1], got {self.verbatim_max_fraction}")
+        if not self.daily_batch_end_days:
+            raise ValueError("daily_batch_end_days must not be empty")
+        if any(not 1 <= day <= _MAX_BATCH_END_DAY for day in self.daily_batch_end_days):
+            raise ValueError(
+                f"daily_batch_end_days must be within 1..{_MAX_BATCH_END_DAY}, got {self.daily_batch_end_days}"
+            )
+        if any(
+            later <= earlier
+            for earlier, later in zip(self.daily_batch_end_days, self.daily_batch_end_days[1:], strict=False)
+        ):
+            raise ValueError(f"daily_batch_end_days must be strictly increasing, got {self.daily_batch_end_days}")
 
     @property
     def outbox_objects_dir(self) -> Path:

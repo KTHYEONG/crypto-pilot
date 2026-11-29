@@ -386,6 +386,26 @@ def test_list_objects_follows_pages_by_marker_and_last_key(downloader, monkeypat
     assert "marker=c.zip" in urls[2]
 
 
+def test_list_objects_marker_is_sent_on_first_page(downloader, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    page = (
+        f"<ListBucketResult {_LISTING_NS}><IsTruncated>false</IsTruncated>"
+        "<Contents><Key>c.zip</Key><ETag>&quot;3&quot;</ETag><Size>3</Size></Contents>"
+        "</ListBucketResult>"
+    ).encode()
+    urls: list[str] = []
+
+    def _read(url, timeout=None):  # type: ignore[no-untyped-def]
+        urls.append(url)
+        return page
+
+    monkeypatch.setattr(downloader, "_read_url_bytes", _read)
+
+    objects = downloader.list_objects(prefix="data/", marker="b.zip")
+
+    assert [o.key for o in objects] == ["c.zip"]
+    assert "marker=b.zip" in urls[0]
+
+
 def test_list_objects_stalled_marker_fails_closed(downloader, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     page = (
         f"<ListBucketResult {_LISTING_NS}><IsTruncated>true</IsTruncated>"

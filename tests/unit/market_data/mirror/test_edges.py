@@ -51,9 +51,9 @@ def test_build_rejects_naive_clock(fake_vision: FakeVision, tmp_path: Path) -> N
 
 
 def test_period_end_monthly_and_daily() -> None:
-    assert build_mod._period_end(MONTHLY, "2024-02") == date(2024, 2, 29)
-    assert build_mod._period_end(MONTHLY, "2023-12") == date(2023, 12, 31)
-    assert build_mod._period_end(DAILY, "2024-01-05") == date(2024, 1, 5)
+    assert build_mod._period_end("2024-02") == date(2024, 2, 29)
+    assert build_mod._period_end("2023-12") == date(2023, 12, 31)
+    assert build_mod._period_end("2024-01-05") == date(2024, 1, 5)
 
 
 def test_daily_outbox_cap_stops_before_next_partition(fake_vision: FakeVision, tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -98,8 +98,8 @@ def test_list_dataset_symbol_listing_failure_fails_closed(fake_vision: FakeVisio
     fake_vision.put(_key("ETHUSDT", "2024-01-01"), b"z")
     original = fake_vision.list_objects
 
-    def _partial(*, prefix: str, timeout: int | None = None):  # type: ignore[no-untyped-def]
-        return None if "ETHUSDT" in prefix else original(prefix=prefix)
+    def _partial(*, prefix: str, marker: str | None = None, timeout: int | None = None):  # type: ignore[no-untyped-def]
+        return None if "ETHUSDT" in prefix else original(prefix=prefix, marker=marker)
 
     monkeypatch.setattr(fake_vision, "list_objects", _partial)
 

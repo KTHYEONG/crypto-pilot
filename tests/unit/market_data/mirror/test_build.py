@@ -8,7 +8,9 @@ import pytest
 from src.market_data.mirror import build as build_mod
 from src.market_data.mirror import packing
 from src.market_data.mirror.config import MirrorConfig
+from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS
 from src.market_data.mirror.index import load_index
+from src.market_data.mirror.planning import DatasetPlan
 from tests.unit.market_data.mirror.conftest import FakeVision, zip_of
 
 NOW = datetime(2024, 3, 2, 12, 0, tzinfo=UTC)
@@ -292,3 +294,94 @@ def test_rezipped_identical_csv_gets_a_distinct_sidecar_path(fake_vision: FakeVi
     assert report.built_sources == 1
     assert second.object_sha256 == first.object_sha256, "same CSV encodes to the same bytes"
     assert second.object_path != first.object_path
+
+
+def test_late_batch_adds_object_without_rebuilding(fake_vision: FakeVision, tmp_path: Path) -> None:
+    first, second = _key("BTCUSDT", "2024-01-07"), _key("BTCUSDT", "2024-01-08")
+    fake_vision.put(first, zip_of(_csv("2024-01-07")))
+    fake_vision.put(second, zip_of(_csv("2024-01-08")))
+    config = _config(tmp_path)
+
+    build_mod.build_chunk(
+        fake_vision,
+        config,
+        remote_bytes=0,
+        drive_free_bytes=10**15,
+        now=datetime(2024, 1, 8, 12, tzinfo=UTC),
+        deadline=None,
+    )
+    committed = {path: path.read_bytes() for path in _outbox_sidecars(config)}
+    report = build_mod.build_chunk(
+        fake_vision,
+        config,
+        remote_bytes=0,
+        drive_free_bytes=10**15,
+        now=datetime(2024, 1, 16, 12, tzinfo=UTC),
+        deadline=None,
+    )
+
+    assert report.built_sources == 1
+    assert fake_vision.downloads == [first, second]
+    sidecars = _outbox_sidecars(config)
+    assert len(sidecars) == 2
+    assert all(path.read_bytes() == data for path, data in committed.items())
+    sources = [r.key for sc in load_index(config.outbox_index_dir, "bookDepth") for r in sc.sources]
+    assert sorted(sources) == sorted([first, second])
+
+
+@pytest.mark.parametrize(
+    ("dataset", "latest", "now", "stalled"),
+    [
+        ("klines", "2024-01-20", datetime(2024, 3, 2, tzinfo=UTC), True),
+        ("klines", "2024-01", datetime(2024, 3, 2, tzinfo=UTC), False),
+        ("klines", "2024-01", datetime(2024, 4, 1, tzinfo=UTC), True),
+        ("bookDepth", "2024-02-25", datetime(2024, 3, 2, tzinfo=UTC), False),
+        ("bookDepth", "2024-02-20", datetime(2024, 3, 2, tzinfo=UTC), True),
+    ],
+)
+def test_stall_threshold_follows_latest_period_precision(
+    tmp_path: Path, dataset: str, latest: str, now: datetime, stalled: bool
+) -> None:
+    plan = DatasetPlan(dataset, True, now.isoformat(), (), (), latest)
+
+    anomalies = build_mod._report_anomalies(
+        _config(tmp_path), plan, MIRROR_DATASET_SPECS[dataset], now, set(), set()
+    )
+
+    assert any(a.startswith(f"upstream_stalled:{dataset}:") for a in anomalies) is stalled
+
+
+@pytest.mark.parametrize(
+    ("latest", "today", "stalled"),
+    [
+        ("2026-11", datetime(2026, 12, 7, tzinfo=UTC), False),
+        ("2026-11", datetime(2026, 12, 8, tzinfo=UTC), True),
+        ("2026-10", datetime(2026, 12, 1, tzinfo=UTC), False),
+        ("2026-12-06", datetime(2026, 12, 8, tzinfo=UTC), False),
+    ],
+)
+def test_missing_daily_publication_after_cutover_stalls_early(
+    tmp_path: Path, latest: str, today: datetime, stalled: bool
+) -> None:
+    plan = DatasetPlan("klines", True, today.isoformat(), (), (), latest)
+
+    anomalies = build_mod._report_anomalies(
+        _config(tmp_path), plan, MIRROR_DATASET_SPECS["klines"], today, set(), set()
+    )
+
+    assert any(a.startswith("upstream_stalled:") for a in anomalies) is stalled
+
+
+def test_daily_gap_is_reported_once(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    plan = DatasetPlan("klines", True, now.isoformat(), (), (), "2026-12-09", ("BTCUSDT:2026-12-03",))
+    config = _config(tmp_path)
+    klines = MIRROR_DATASET_SPECS["klines"]
+    seen: set[tuple[str, str]] = set()
+
+    first = build_mod._report_anomalies(config, plan, klines, now, set(), seen)
+    reloaded = build_mod._seen_keys(config, build_mod._DAILY_GAP_LOG)
+    second = build_mod._report_anomalies(config, plan, klines, now, set(), reloaded)
+
+    assert first == ["daily_gap:klines:1"]
+    assert second == []

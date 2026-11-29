@@ -44,13 +44,15 @@ class FakeVision:
             {key[len(dataset_prefix) :].split("/")[0] for key in self.objects if key.startswith(dataset_prefix)}
         )
 
-    def list_objects(self, *, prefix: str, timeout: int | None = None) -> list[BucketObject] | None:
+    def list_objects(
+        self, *, prefix: str, marker: str | None = None, timeout: int | None = None
+    ) -> list[BucketObject] | None:
         if self.listing_fail:
             return None
         return [
             BucketObject(key=key, etag=self.etags.get(key, md5_hex(data)), size=len(data))
             for key, data in sorted(self.objects.items())
-            if key.startswith(prefix)
+            if key.startswith(prefix) and (marker is None or key > marker)
         ]
 
     def download_object(self, *, key: str, dest: Path, timeout: int | None = None) -> bool:
