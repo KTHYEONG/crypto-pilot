@@ -29,7 +29,7 @@ def test_build_runtime_fragment_emits_declared_keys_in_canonical_order(tmp_path)
     fragment = build_runtime_fragment(source)
 
     lines = fragment.splitlines()
-    assert [line.partition("=")[0] for line in lines] == [key.target for key in RUNTIME_ENV_SPEC]
+    assert [line.partition("=")[0] for line in lines] == [key.target for key in RUNTIME_ENV_SPEC if not key.optional]
     assert len(lines) == 7
     assert fragment.endswith("\n")
     assert "export " not in fragment
