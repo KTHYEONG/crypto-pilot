@@ -29,6 +29,7 @@ jobs:
     permissions:
       contents: read
       actions: write
+      deployments: read
     outputs:
       runtime: ${{ steps.classify.outputs.runtime }}
     steps:
@@ -41,13 +42,17 @@ jobs:
         id: classify
         env:
           EVENT: ${{ github.event_name }}
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           runtime=true
           if [ "$EVENT" = "push" ]; then
+            # Base = last commit that actually reached production; a runtime push whose run failed
+            # before deploying must not be dropped by a later non-runtime push. Unknown base -> runtime.
             set +e
-            bash .github/scripts/runtime_changed.sh "$BEFORE" "$GITHUB_SHA"
+            base="$(bash .github/scripts/last_deployed_sha.sh "$GITHUB_REPOSITORY")"
+            echo "base (last successful production deploy): ${base:-unknown}"
+            bash .github/scripts/runtime_changed.sh "$base" "$GITHUB_SHA"
             rc=$?
             set -e
             if [ "$rc" -eq 1 ]; then runtime=false; fi
