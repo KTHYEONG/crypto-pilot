@@ -54,8 +54,9 @@ def test_interval_change_not_flagged_when_attested(tmp_path) -> None:
 
     assert report.required_incomplete == ()
     assert report.ok is True
-    assert report.fresh == 1
-    assert collector.funding_calls == []
+    assert report.fresh == 0
+    assert report.refreshed == 1
+    assert collector.funding_calls == [("QUSDT", {"interval_ms": 14_400_000})]
 
 
 def test_without_snapshot_behaviour_is_stale_and_fetches(tmp_path) -> None:
@@ -100,6 +101,6 @@ def test_prefetch_uses_attested_interval(tmp_path) -> None:
         collector=collector, funding_intervals=_snapshot(now, QUSDT=4),
     )
 
-    assert report.fresh == 1
-    assert report.fetched == 0
-    assert collector.funding_calls == []
+    assert report.fetched == 1
+    assert report.fresh == 0
+    assert collector.funding_calls == [("QUSDT", {"interval_ms": 14_400_000})]

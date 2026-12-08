@@ -442,7 +442,7 @@ def test_refresh_live_market_data_reports_funding_stale_after_run(tmp_path, monk
     assert report.funding_stale == 1
 
 
-def test_funding_fresh_on_disk_treats_missing_or_unreadable_file_as_stale(tmp_path, monkeypatch) -> None:
+def test_funding_tail_state_treats_missing_or_unreadable_file_as_stale(tmp_path, monkeypatch) -> None:
     import pandas as pd
     from src.live import data_refresh
 
@@ -462,13 +462,13 @@ def test_funding_fresh_on_disk_treats_missing_or_unreadable_file_as_stale(tmp_pa
     def _write_funding(symbol: str, last: pd.Timestamp) -> None:
         stamps = [_ms(last - pd.Timedelta(hours=8 * k)) for k in (2, 1, 0)]
         pd.DataFrame({"timestamp": stamps, "funding_rate": [0.0001] * 3}).to_parquet(funding_dir / f"{symbol}.parquet", index=False)
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "MISSINGUSDT", now) is False
+    assert data_refresh._funding_tail_state(tmp_path, "MISSINGUSDT", now) == data_refresh._FundingTailState(current=False, needs_fetch=True)
     (funding_dir / "BROKENUSDT.parquet").write_bytes(b"not a parquet")
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "BROKENUSDT", now) is False
+    assert data_refresh._funding_tail_state(tmp_path, "BROKENUSDT", now) == data_refresh._FundingTailState(current=False, needs_fetch=True)
     pd.DataFrame({"funding_rate": [0.0001]}).to_parquet(funding_dir / "NOTSUSDT.parquet", index=False)
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "NOTSUSDT", now) is False
+    assert data_refresh._funding_tail_state(tmp_path, "NOTSUSDT", now) == data_refresh._FundingTailState(current=False, needs_fetch=True)
     _write_funding("OKUSDT", now)
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "OKUSDT", now) is True
+    assert data_refresh._funding_tail_state(tmp_path, "OKUSDT", now) == data_refresh._FundingTailState(current=True, needs_fetch=False)
 
 
 def test_market_data_staleness_hours_ignores_symbols_without_recent_volume(tmp_path, monkeypatch) -> None:
@@ -486,7 +486,7 @@ def test_market_data_staleness_hours_ignores_symbols_without_recent_volume(tmp_p
     assert data_refresh.market_data_staleness_hours(tmp_path, now=now) == 2.0
 
 
-def test_funding_fresh_on_disk_treats_internal_gap_as_stale_when_window_given(tmp_path) -> None:
+def test_funding_tail_state_treats_internal_gap_as_stale_when_window_given(tmp_path) -> None:
     import pandas as pd
     from src.live import data_refresh
 
@@ -499,9 +499,9 @@ def test_funding_fresh_on_disk_treats_internal_gap_as_stale_when_window_given(tm
     pd.DataFrame({"timestamp": stamps, "funding_rate": [0.0001] * len(stamps)}).to_parquet(funding_dir / "GAPUSDT.parquet", index=False)
 
     # When/Then: 창을 주지 않으면 기존 꼬리 판정 유지, 창을 주면 내부 공백 때문에 stale
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "GAPUSDT", now) is True
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "GAPUSDT", now, window_start=now - pd.Timedelta(days=40)) is False
-    assert data_refresh._funding_fresh_on_disk(tmp_path, "GAPUSDT", now, window_start=now - pd.Timedelta(hours=16)) is True
+    assert data_refresh._funding_tail_state(tmp_path, "GAPUSDT", now) == data_refresh._FundingTailState(current=True, needs_fetch=False)
+    assert data_refresh._funding_tail_state(tmp_path, "GAPUSDT", now, window_start=now - pd.Timedelta(days=40)) == data_refresh._FundingTailState(current=False, needs_fetch=True)
+    assert data_refresh._funding_tail_state(tmp_path, "GAPUSDT", now, window_start=now - pd.Timedelta(hours=16)) == data_refresh._FundingTailState(current=True, needs_fetch=False)
 
 def test_refresh_live_market_data_refetches_gap_symbol_with_lookback_funding_start(tmp_path, monkeypatch) -> None:
     import pandas as pd
@@ -1701,7 +1701,10 @@ def test_refresh_reads_each_kline_file_at_most_before_and_after(tmp_path, monkey
         return real(root, sym, at)
 
     monkeypatch.setattr(data_refresh, "_kline_tail_state", _counting)
-    monkeypatch.setattr(data_refresh, "_funding_fresh_on_disk", lambda *a, **k: True)
+    monkeypatch.setattr(
+        data_refresh, "_funding_tail_state",
+        lambda *a, **k: data_refresh._FundingTailState(current=True, needs_fetch=False),
+    )
 
     class _Collector:
         def ensure_ohlcv_data(self, *a, **k):
@@ -1749,3 +1752,106 @@ def test_market_data_staleness_hours_restricts_to_requested_symbols(tmp_path) ->
 
     assert data_refresh.market_data_staleness_hours(tmp_path, now=now, symbols=["FRESHUSDT"]) == 2.0
     assert data_refresh.market_data_staleness_hours(tmp_path, now=now, symbols=["OLDUSDT"]) == 30.0
+
+
+def _transition_root(tmp_path, funding_stamps_ms_hours):
+    import pandas as pd
+
+    now = pd.Timestamp("2026-11-03T23:01:30Z")
+    ohlcv_dir = tmp_path / "ohlcv" / "1h"
+    ohlcv_dir.mkdir(parents=True)
+    funding_dir = tmp_path / "funding"
+    funding_dir.mkdir(parents=True)
+    tail = pd.Timestamp("2026-11-03T22:00:00Z")
+    kline_stamps = [int((tail - pd.Timedelta(hours=h)).value // 10**6) for h in range(48)]
+    pd.DataFrame({"timestamp": kline_stamps, "close": [1.0] * 48}).to_parquet(ohlcv_dir / "TRNUSDT.parquet", index=False)
+    stamps = [int(pd.Timestamp(f"2026-11-03T{hour:02d}:00:00Z").value // 10**6) for hour in funding_stamps_ms_hours]
+    pd.DataFrame({"timestamp": stamps, "funding_rate": [0.0001] * len(stamps)}).to_parquet(
+        funding_dir / "TRNUSDT.parquet", index=False)
+    return now
+
+
+class _TransitionCollector:
+    def __init__(self, funding_error: Exception | None = None):
+        self.funding_calls: list[tuple] = []
+        self._funding_error = funding_error
+
+    def ensure_ohlcv_data(self, *a, **k):
+        return None
+
+    def ensure_funding_data(self, symbol, start, end, **kwargs):
+        self.funding_calls.append((symbol, kwargs))
+        if self._funding_error is not None:
+            raise self._funding_error
+
+
+def _refresh_trn(tmp_path, now, collector, hours_attested):
+    import pandas as pd
+    from src.market_data.binance.funding_info import FundingIntervalSnapshot
+    from src.live import data_refresh
+
+    snapshot = FundingIntervalSnapshot(
+        captured_at=pd.Timestamp(now), interval_ms={"TRNUSDT": hours_attested * 3_600_000})
+    return data_refresh.refresh_live_market_data(
+        tmp_path, symbols=["TRNUSDT"], now=now, lookback_days=40, max_workers=1, deadline_s=30.0,
+        min_symbols=1, max_fail_fraction=0.15, collector=collector,
+        required_symbols=frozenset({"TRNUSDT"}), funding_intervals=snapshot,
+    )
+
+
+def test_refresh_fetches_transition_suspect_funding(tmp_path) -> None:
+    now = _transition_root(tmp_path, range(9, 21))
+    collector = _TransitionCollector()
+
+    report = _refresh_trn(tmp_path, now, collector, 4)
+
+    assert collector.funding_calls == [("TRNUSDT", {"interval_ms": 14_400_000})]
+    assert report.ok is True
+    assert report.fresh == 0
+    assert report.refreshed == 1
+
+
+def test_refresh_transition_fetch_failure_keeps_symbol_current(tmp_path) -> None:
+    now = _transition_root(tmp_path, range(9, 21))
+    collector = _TransitionCollector(funding_error=RuntimeError("venue unavailable"))
+
+    report = _refresh_trn(tmp_path, now, collector, 4)
+
+    assert len(collector.funding_calls) == 1
+    assert report.ok is True
+    assert report.failed == 0
+    assert report.refreshed == 1
+    assert "TRNUSDT" not in report.required_incomplete
+
+
+def test_refresh_steady_symbol_stays_fresh(tmp_path) -> None:
+    now = _transition_root(tmp_path, range(0, 21, 4))
+    collector = _TransitionCollector()
+
+    report = _refresh_trn(tmp_path, now, collector, 4)
+
+    assert collector.funding_calls == []
+    assert report.fresh == 1
+
+
+def test_prefetch_fetches_transition_suspect(tmp_path) -> None:
+    from src.live import data_refresh
+
+    now = _transition_root(tmp_path, range(9, 21))
+    collector = _TransitionCollector()
+
+    report = data_refresh.refresh_funding_tails(
+        tmp_path, now=now, lookback_days=40, symbols=["TRNUSDT"], deadline_s=30.0, max_workers=1,
+        collector=collector, funding_intervals=_attested_snapshot(now, 4),
+    )
+
+    assert report.fetched == 1
+    assert report.fresh == 0
+    assert collector.funding_calls == [("TRNUSDT", {"interval_ms": 14_400_000})]
+
+
+def _attested_snapshot(now, hours):
+    import pandas as pd
+    from src.market_data.binance.funding_info import FundingIntervalSnapshot
+
+    return FundingIntervalSnapshot(captured_at=pd.Timestamp(now), interval_ms={"TRNUSDT": hours * 3_600_000})

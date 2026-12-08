@@ -55,6 +55,19 @@ def funding_tail_is_fresh(timestamps_ms: Iterable[int], now: pd.Timestamp, *, in
     return max(ts) >= last_settled_funding_epoch_ms(now, interval) - FUNDING_TIME_TOLERANCE_MS
 
 
+def funding_tail_needs_fetch(timestamps_ms: Iterable[int], now: pd.Timestamp, *, interval_ms: int | None = None) -> bool:
+    """Whether a settlement published by ``now`` may be missing; judged with the shorter of the attested and inferred interval."""
+    if interval_ms is not None and interval_ms <= 0:
+        raise ValueError(f"interval_ms must be positive: {interval_ms}")
+    ts = [int(t) for t in timestamps_ms]
+    if not ts:
+        return True
+    if interval_ms is None:
+        return not funding_tail_is_fresh(ts, now)
+    effective = min(interval_ms, infer_funding_interval_ms(ts))
+    return (not funding_tail_is_fresh(ts, now, interval_ms=interval_ms)) or max(ts) < last_settled_funding_epoch_ms(now, effective) - FUNDING_TIME_TOLERANCE_MS
+
+
 def funding_gap_start_ms(timestamps_ms: Iterable[int], window_start_ms: int) -> int | None:
     """Return the last present settlement before the first internal funding gap.
 
@@ -379,7 +392,7 @@ class DataCollector:
         if (
             not cache_df.empty
             and cache_df["datetime"].min() <= req_start + pd.Timedelta(days=1)
-            and funding_tail_is_fresh(cache_df["timestamp"], as_of, interval_ms=interval_ms)
+            and not funding_tail_needs_fetch(cache_df["timestamp"], as_of, interval_ms=interval_ms)
             and funding_gap_start_ms(cache_df["timestamp"], req_start_ms) is None
         ):
             return

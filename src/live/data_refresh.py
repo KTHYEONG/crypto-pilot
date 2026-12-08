@@ -21,7 +21,11 @@ from src.live.venue_listing import VenueListingSnapshot
 from src.market_data.binance.funding_info import FundingIntervalSnapshot
 from src.market_data.binance.futures import BinanceIpBlockedError
 from src.market_data.binance.venue_rules import EXCHANGE_INFO_URL
-from src.market_data.services.futures_collection import funding_gap_start_ms, funding_tail_is_fresh
+from src.market_data.services.futures_collection import (
+    funding_gap_start_ms,
+    funding_tail_is_fresh,
+    funding_tail_needs_fetch,
+)
 from src.market_data.storage.ohlcv import is_temp_artifact
 
 try:
@@ -274,24 +278,30 @@ def _funding_fetch_kwargs(interval_ms: int | None) -> dict[str, int]:
     return {} if interval_ms is None else {"interval_ms": interval_ms}
 
 
-def _funding_fresh_on_disk(
+@dataclass(frozen=True, slots=True)
+class _FundingTailState:
+    current: bool  # attested-first freshness and no in-window gap: gates the cycle
+    needs_fetch: bool  # transition-safe: a settlement may be missing, so fetch
+
+
+def _funding_tail_state(
     futures_root: Path, symbol: str, now: pd.Timestamp, window_start: pd.Timestamp | None = None,
     *, interval_ms: int | None = None,
-) -> bool:
+) -> _FundingTailState:
     path = Path(futures_root) / "funding" / f"{symbol}.parquet"
     if not path.exists():
-        return False
+        return _FundingTailState(current=False, needs_fetch=True)
     try:
         frame = pd.read_parquet(path, columns=["timestamp"])
     except (OSError, ValueError) as exc:
         _logger.debug("[DATA] funding tail unreadable symbol=%s error=%s", symbol, exc)
-        return False
+        return _FundingTailState(current=False, needs_fetch=True)
     stamps = pd.to_numeric(frame["timestamp"], errors="coerce").dropna().astype("int64").tolist()
-    if not funding_tail_is_fresh(stamps, now, interval_ms=interval_ms):
-        return False
-    if window_start is None:
-        return True
-    return funding_gap_start_ms(stamps, int(window_start.value // 1_000_000)) is None
+    gap_ms = None if window_start is None else funding_gap_start_ms(stamps, int(window_start.value // 1_000_000))
+    has_gap = window_start is not None and gap_ms is not None
+    current = funding_tail_is_fresh(stamps, now, interval_ms=interval_ms) and not has_gap
+    needs_fetch = funding_tail_needs_fetch(stamps, now, interval_ms=interval_ms) or has_gap
+    return _FundingTailState(current=current, needs_fetch=needs_fetch)
 
 
 def market_data_staleness_hours(futures_root: Path, *, now: pd.Timestamp, symbols: Iterable[str] | None = None) -> float:
@@ -371,13 +381,20 @@ def refresh_live_market_data(
     # 디스크 상태는 갱신 전·후 각 한 번만 읽는다. 갱신하지 않은(이미 current인) 심볼은 사전 상태를 재사용.
     kline_state: dict[str, tuple[pd.Timestamp | None, bool]] = {}
     funding_fresh: dict[str, bool] = {}
+    funding_needs_fetch: dict[str, bool] = {}
 
     def _observe(sym: str) -> None:
         kline_state[sym] = _kline_tail_state(futures_root, sym, now)
-        funding_fresh[sym] = sym in klines_only or _funding_fresh_on_disk(
+        if sym in klines_only:
+            funding_fresh[sym] = True
+            funding_needs_fetch[sym] = False
+            return
+        state = _funding_tail_state(
             futures_root, sym, now, window_start=funding_window_start,
             interval_ms=_attested_interval_ms(funding_intervals, sym),
         )
+        funding_fresh[sym] = state.current
+        funding_needs_fetch[sym] = state.needs_fetch
 
     def _symbol_current(sym: str) -> bool:
         tail = kline_state[sym][0]
@@ -389,6 +406,7 @@ def refresh_live_market_data(
 
     _observe_all(symbols_list)
     funding_fresh_before = dict(funding_fresh)
+    funding_needs_fetch_before = dict(funding_needs_fetch)
 
     def _priority_order(names: Iterable[str]) -> list[str]:
         names = list(names)
@@ -396,7 +414,7 @@ def refresh_live_market_data(
         rest = sorted(s for s in names if s not in required)
         return req + rest
 
-    fresh_set = {sym for sym in symbols_list if _symbol_current(sym)}
+    fresh_set = {sym for sym in symbols_list if _symbol_current(sym) and not funding_needs_fetch[sym]}
     pending = [sym for sym in symbols_list if sym not in fresh_set]
 
     def _klines_start(sym: str) -> str:
@@ -464,7 +482,7 @@ def refresh_live_market_data(
     funding_pending = [
         sym for sym in pending
         if sym not in klines_only
-        and not funding_fresh_before[sym]
+        and funding_needs_fetch_before[sym]
         and klines_outcome.get(sym) not in ("deadline", "ip", "ip_skip", "klines_failed")
     ]
     if funding_pending and not ip_blocked.is_set():
@@ -509,6 +527,7 @@ def refresh_live_market_data(
 
     staleness = _staleness_p90((kline_state[sym] for sym in symbols_list), now)
     funding_stale = sum(1 for sym in symbols_list if not funding_fresh[sym])
+    funding_transition_fetch = sum(1 for sym in symbols_list if funding_fresh_before[sym] and funding_needs_fetch_before[sym])
     required_incomplete = tuple(sorted(sym for sym in required if not _symbol_current(sym)))
     not_current_sample = tuple(sorted(not_current)[:ABSENT_LOG_SAMPLE])
     not_current_count = failed + deadline_skipped + incomplete
@@ -522,9 +541,9 @@ def refresh_live_market_data(
     elapsed_s = time.perf_counter() - t0
 
     _logger.info(
-        "[DATA] stage=refresh_live_market_data total=%d fresh=%d refreshed=%d failed=%d deadline_skipped=%d incomplete=%d required_incomplete=%d deadline_hit=%s staleness_h=%.1f klines_elapsed_s=%.1f funding_elapsed_s=%.1f elapsed_s=%.1f ok=%s ip_blocked=%s funding_stale=%d absent=%d funding_blocked=%s funding_intervals=%s",
+        "[DATA] stage=refresh_live_market_data total=%d fresh=%d refreshed=%d failed=%d deadline_skipped=%d incomplete=%d required_incomplete=%d deadline_hit=%s staleness_h=%.1f klines_elapsed_s=%.1f funding_elapsed_s=%.1f elapsed_s=%.1f ok=%s ip_blocked=%s funding_stale=%d absent=%d funding_blocked=%s funding_intervals=%s funding_transition_fetch=%d",
         total, fresh, refreshed, failed, deadline_skipped, incomplete, len(required_incomplete), deadline_hit, staleness, klines_elapsed_s, funding_elapsed_s, elapsed_s, ok, ip_blocked.is_set(), funding_stale, len(absent), funding_blocked.is_set(),
-        "none" if funding_intervals is None else len(funding_intervals.interval_ms),
+        "none" if funding_intervals is None else len(funding_intervals.interval_ms), funding_transition_fetch,
     )
     if not_current_sample:
         _logger.warning("[DATA] stage=refresh_live_market_data not_current_sample=%s", ",".join(not_current_sample))
@@ -581,7 +600,8 @@ def refresh_funding_tails(
 
     def _fetch(sym: str) -> str:
         interval_ms = _attested_interval_ms(funding_intervals, sym)
-        if _funding_fresh_on_disk(futures_root, sym, now, window_start=funding_window_start, interval_ms=interval_ms):
+        state = _funding_tail_state(futures_root, sym, now, window_start=funding_window_start, interval_ms=interval_ms)
+        if not state.needs_fetch:
             return "fresh"
         if time.perf_counter() > deadline_ts:
             return "deadline"

@@ -1123,7 +1123,7 @@ def test_non_positive_interval_rejected(bad: int) -> None:
         funding_tail_is_fresh([1], pd.Timestamp("2026-11-03T23:00:30Z"), interval_ms=bad)
 
 
-def test_ensure_funding_data_early_returns_with_attested_interval(tmp_path, monkeypatch) -> None:
+def test_ensure_funding_data_fetches_hourly_tail_under_attested_longer_interval(tmp_path, monkeypatch) -> None:
     import pandas as pd
     import src.market_data.services.futures_collection as collector_module
     from src.market_data.services.futures_collection import DataCollector
@@ -1150,8 +1150,133 @@ def test_ensure_funding_data_early_returns_with_attested_interval(tmp_path, monk
     collector.client.fetch_funding_rate_history = _fetch
 
     collector.ensure_funding_data("QUSDT", "2026-11-03T10:00:00Z", "2026-11-03T23:00:30Z", interval_ms=4 * 3600000)
-    assert calls == []
+    assert len(calls) == 1
     assert target.read_bytes() == before
 
     collector.ensure_funding_data("QUSDT", "2026-11-03T10:00:00Z", "2026-11-03T23:00:30Z")
-    assert len(calls) == 1
+    assert len(calls) == 2
+
+
+def test_needs_fetch_flags_short_interval_settlements_after_lengthening() -> None:
+    import pandas as pd
+    from src.market_data.services.futures_collection import funding_tail_is_fresh, funding_tail_needs_fetch
+
+    h = 3600000
+    series = [_funding_ms(f"2026-12-07T{hour:02d}:00Z") for hour in range(9, 21)]
+    now = pd.Timestamp("2026-12-07T23:01:30Z")
+    assert funding_tail_is_fresh(series, now, interval_ms=4 * h) is True
+    assert funding_tail_needs_fetch(series, now, interval_ms=4 * h) is True
+
+
+def test_needs_fetch_false_for_steady_attested_interval() -> None:
+    import pandas as pd
+    from src.market_data.services.futures_collection import funding_tail_needs_fetch
+
+    h = 3600000
+    series = [_funding_ms(f"2026-12-07T{hour:02d}:00Z") for hour in range(0, 21, 4)]
+    assert funding_tail_needs_fetch(series, pd.Timestamp("2026-12-07T23:01:30Z"), interval_ms=4 * h) is False
+
+
+@pytest.mark.parametrize("now", ["2026-11-03T23:00:30Z", "2026-11-04T04:00:30Z", "2026-11-04T12:30:00Z"])
+def test_needs_fetch_without_attested_equals_not_fresh(now: str) -> None:
+    import pandas as pd
+    from src.market_data.services.futures_collection import funding_tail_is_fresh, funding_tail_needs_fetch
+
+    series = [_funding_ms(f"2026-11-03T{hour:02d}:00Z") for hour in range(10, 17)] + [_funding_ms("2026-11-03T20:00Z")]
+    ts_now = pd.Timestamp(now)
+    assert funding_tail_needs_fetch(series, ts_now) == (not funding_tail_is_fresh(series, ts_now))
+
+
+@pytest.mark.parametrize("attested_ms", [3600000, 4 * 3600000, 8 * 3600000, None])
+@pytest.mark.parametrize("now", ["2026-11-03T23:00:30Z", "2026-11-04T04:00:30Z", "2026-11-04T12:30:00Z"])
+@pytest.mark.parametrize("hours", [range(10, 21), range(0, 21, 4), range(0, 17, 6)])
+def test_needs_fetch_superset_of_not_fresh(hours: range, now: str, attested_ms: int | None) -> None:
+    import pandas as pd
+    from src.market_data.services.futures_collection import funding_tail_is_fresh, funding_tail_needs_fetch
+
+    series = [_funding_ms(f"2026-11-03T{hour:02d}:00Z") for hour in hours]
+    ts_now = pd.Timestamp(now)
+    if not funding_tail_is_fresh(series, ts_now, interval_ms=attested_ms):
+        assert funding_tail_needs_fetch(series, ts_now, interval_ms=attested_ms) is True
+
+
+def test_needs_fetch_superset_non_divisor_pair() -> None:
+    import pandas as pd
+    from src.market_data.services.futures_collection import funding_tail_is_fresh, funding_tail_needs_fetch
+
+    h = 3600000
+    series = [_funding_ms(f"2026-12-07T{hour:02d}:00Z") for hour in range(0, 17, 4)]
+    now = pd.Timestamp("2026-12-07T18:05:30Z")
+    assert funding_tail_is_fresh(series, now, interval_ms=6 * h) is False
+    assert funding_tail_needs_fetch(series, now, interval_ms=6 * h) is True
+
+
+def test_needs_fetch_empty_and_invalid_interval() -> None:
+    import pandas as pd
+    from src.market_data.services.futures_collection import funding_tail_needs_fetch
+
+    now = pd.Timestamp("2026-11-03T23:00:30Z")
+    assert funding_tail_needs_fetch([], now) is True
+    assert funding_tail_needs_fetch([], now, interval_ms=4 * 3600000) is True
+    for bad in (0, -3600000):
+        with pytest.raises(ValueError, match="interval_ms must be positive"):
+            funding_tail_needs_fetch([1], now, interval_ms=bad)
+
+
+def test_ensure_funding_data_recovers_settlements_after_lengthening(tmp_path, monkeypatch) -> None:
+    import pandas as pd
+    import src.market_data.services.futures_collection as collector_module
+    from src.market_data.services.futures_collection import DataCollector
+
+    class _NoVision:
+        def fetch_funding_rate_monthly(self, *args, **kwargs):
+            raise AssertionError("vision must not be used for a recent tail")
+
+    target = tmp_path / "funding" / "QUSDT.parquet"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(collector_module, "funding_path", lambda symbol: target)
+    monkeypatch.setattr(collector_module, "BinanceVisionDownloader", _NoVision)
+    monkeypatch.setattr(collector_module, "_utc_now", lambda: pd.Timestamp("2026-12-07T23:01:30Z"))
+    collector = DataCollector()
+    cached = [_funding_ms(f"2026-12-07T{hour:02d}:00Z") for hour in range(9, 21)]
+    pd.DataFrame({"timestamp": cached, "funding_rate": [0.0001] * len(cached)}).to_parquet(target, index=False)
+    collector.client.fetch_funding_rate_history = lambda *a, **k: pd.DataFrame(
+        {"timestamp": [_funding_ms("2026-12-07T21:00Z"), _funding_ms("2026-12-07T22:00Z")], "funding_rate": [0.0002, 0.0003]}
+    )
+
+    collector.ensure_funding_data("QUSDT", "2026-12-07T09:00:00Z", "2026-12-07T23:01:30Z", interval_ms=4 * 3600000)
+
+    stored = pd.read_parquet(target)
+    assert stored["timestamp"].tolist() == [*cached, _funding_ms("2026-12-07T21:00Z"), _funding_ms("2026-12-07T22:00Z")]
+    assert stored["funding_rate"].iloc[:12].tolist() == [0.0001] * 12
+
+
+def test_ensure_funding_data_early_returns_when_attested_and_inferred_agree(tmp_path, monkeypatch) -> None:
+    import pandas as pd
+    import src.market_data.services.futures_collection as collector_module
+    from src.market_data.services.futures_collection import DataCollector
+
+    class _NoVision:
+        def fetch_funding_rate_monthly(self, *args, **kwargs):
+            raise AssertionError("vision must not be used for a recent tail")
+
+    target = tmp_path / "funding" / "QUSDT.parquet"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(collector_module, "funding_path", lambda symbol: target)
+    monkeypatch.setattr(collector_module, "BinanceVisionDownloader", _NoVision)
+    monkeypatch.setattr(collector_module, "_utc_now", lambda: pd.Timestamp("2026-12-07T23:00:30Z"))
+    collector = DataCollector()
+    cached = [_funding_ms(f"2026-12-07T{hour:02d}:00Z") for hour in range(0, 21, 4)]
+    pd.DataFrame({"timestamp": cached, "funding_rate": [0.0001] * len(cached)}).to_parquet(target, index=False)
+    before = target.read_bytes()
+    calls: list[object] = []
+
+    def _fetch(*args, **kwargs):
+        calls.append(args)
+        return pd.DataFrame(columns=["timestamp", "funding_rate"])
+
+    collector.client.fetch_funding_rate_history = _fetch
+
+    collector.ensure_funding_data("QUSDT", "2026-12-07T00:00:00Z", "2026-12-07T23:00:30Z", interval_ms=4 * 3600000)
+    assert calls == []
+    assert target.read_bytes() == before
