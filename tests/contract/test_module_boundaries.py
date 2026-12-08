@@ -101,7 +101,7 @@ def test_file_size_budget() -> None:
         # venue-findings hardening: 2xx ack, ban horizon, unknown-outcome body and server-time cases.
         "tests/unit/live/test_rest.py": 62351,
         "tests/unit/live/test_executor.py": 195208,
-        "tests/unit/live/test_data_refresh.py": 71709,
+        "tests/unit/live/test_data_refresh.py": 69181,
         "tests/lab/mhs/test_process_backtest.py": 140056,
         "tests/unit/live/test_strategy_book.py": 61527,  # ML tilt live book: warm-up, digest and boundary cases.
     }
