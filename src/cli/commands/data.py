@@ -7,6 +7,7 @@ import pandas as pd
 
 from src.cli.commands.data_announcements import collect_delisting_announcements
 from src.cli.commands.data_spot_universe import add_spot_universe_command
+from src.cli.commands.ml_history import run_ml_history_sync_command
 from src.market_data.services import collection
 from src.market_data.storage.gap_report import detect_internal_gaps
 
@@ -726,3 +727,11 @@ def add_data_commands(data_parser: argparse.ArgumentParser) -> None:
     collect_notices.add_argument("--write", action="store_true", default=False)
     collect_notices.add_argument("--reextract", action="store_true", default=False)
     collect_notices.set_defaults(handler=collect_delisting_announcements)
+
+    ml_history_sync = collect.add_parser(
+        "ml-history-sync",
+        help="Append closed 1h and funding rows to the never-pruned ML tilt history store",
+    )
+    ml_history_sync.add_argument("--source-root", required=True)
+    ml_history_sync.add_argument("--store-root", required=True)
+    ml_history_sync.set_defaults(handler=run_ml_history_sync_command)

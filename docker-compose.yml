@@ -142,3 +142,47 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+  ml-history-sync:
+    image: ghcr.io/kthyeong/crypto-pilot-live:latest
+    user: "1001:1001"
+    init: true
+    profiles: ["ml-train"]
+    restart: "no"
+    mem_limit: 1g
+    cpus: 1.0
+    cpu_shares: 128
+    environment:
+      - HOME=/tmp
+    volumes:
+      - ./data/futures/ohlcv/1h:/app/data/live_futures/ohlcv/1h:ro
+      - ./data/futures/funding:/app/data/live_futures/funding:ro
+      - ./data/ml_history:/app/data/ml_history
+    command: ["/app/.venv/bin/python", "-m", "src.cli.main", "data", "ml-history-sync", "--source-root", "/app/data/live_futures", "--store-root", "/app/data/ml_history"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+  ml-train:
+    image: ghcr.io/kthyeong/crypto-pilot-live:latest
+    user: "1001:1001"
+    init: true
+    profiles: ["ml-train"]
+    restart: "no"
+    mem_limit: 6g
+    cpus: 1.0
+    cpu_shares: 128
+    environment:
+      - HOME=/tmp
+      - CRYPTO_STRATEGY_STORE=/run/strategy-store/current
+    volumes:
+      - /home/ubuntu/quant-strategy-store:/run/strategy-store:ro
+      - ./data/ml_history:/app/data/futures:ro
+      - ./data/state/models/flow_mom_ml_tilt:/app/data/state/models/flow_mom_ml_tilt
+      - ./data/state/ml_tilt_train:/app/data/state/ml_tilt_train
+    command: ["/app/.venv/bin/python", "-m", "src.cli.main", "backtest", "ml-boundary-job", "--models-dir", "/app/data/state/models/flow_mom_ml_tilt", "--status-path", "/app/data/state/ml_tilt_train/status.json"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

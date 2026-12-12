@@ -15,6 +15,7 @@ from src.application.strategy_account import strategy_execution_specs
 from src.backtests.catalog import append_backtest_index
 from src.cli.commands.backtest_calibration import add_fill_calibration_command, add_fill_parity_command
 from src.cli.commands.backtest_holdout import record_post_design_look
+from src.cli.commands.ml_tilt_job import run_ml_tilt_boundary_job_command
 from src.common.paths import STRATEGY_BACKTESTS_DIR, VENUE_RULES_DIR
 from src.core.params import (
     ACCOUNT_DEFAULT_CAPITAL_USDT,
@@ -118,6 +119,15 @@ def add_backtest_commands(backtest_parser: argparse.ArgumentParser) -> None:
     ml_train.add_argument("--source-start", default=None, help="UTC source history start; date-only values are UTC.")
     ml_train.add_argument("--data-root", default=None, help="Existing OHLCV root override.")
     ml_train.set_defaults(handler=run_ml_train_command)
+    boundary_job = sub.add_parser(
+        "ml-boundary-job",
+        help="Train the earliest missing ML tilt boundary model in isolation, gate it, and place it atomically.",
+        description="Train at most one missing boundary model from the 1h source; --rehearse retrains a stored boundary without writing state.",
+    )
+    boundary_job.add_argument("--models-dir", type=Path, required=True, help="Boundary model directory (existing files are never modified).")
+    boundary_job.add_argument("--status-path", type=Path, required=True, help="Status JSON written for every normal-mode outcome.")
+    boundary_job.add_argument("--rehearse", default=None, help="Stored boundary date (UTC, YYYY-MM-DD) to retrain and gate without writing state.")
+    boundary_job.set_defaults(handler=run_ml_tilt_boundary_job_command)
     exposure = sub.add_parser(
         "exposure",
         help="Re-derive the growth exposure rung from a finished strategy run.",

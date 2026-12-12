@@ -226,6 +226,10 @@ jobs:
           ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/crypto-pilot/deploy/archive-mirror ~/crypto-pilot/data/archive_mirror"
           scp $SSH_OPTS deploy/archive-mirror/run.sh "$REMOTE_USER@$HOST:~/crypto-pilot/deploy/archive-mirror/run.sh.new"
           scp $SSH_OPTS deploy/archive-mirror/crypto-pilot-archive-mirror.service deploy/archive-mirror/crypto-pilot-archive-mirror.timer "$REMOTE_USER@$HOST:~/.config/systemd/user/"
+          # ML tilt 경계 재학습(호스트 타이머 21:15 UTC): 이력 스토어 동기화 후 경계 모델 1개를 격리 컨테이너에서 학습.
+          ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/crypto-pilot/deploy/ml-train ~/crypto-pilot/data/ml_history ~/crypto-pilot/data/state/ml_tilt_train"
+          scp $SSH_OPTS deploy/ml-train/run.sh "$REMOTE_USER@$HOST:~/crypto-pilot/deploy/ml-train/run.sh.new"
+          scp $SSH_OPTS deploy/ml-train/crypto-pilot-ml-train.service deploy/ml-train/crypto-pilot-ml-train.timer "$REMOTE_USER@$HOST:~/.config/systemd/user/"
 
           # PAT/USER는 로컬에서 확장해 원격 스크립트에 주입(GitHub PAT 문자셋은 셸 안전).
           STAGE=remote
@@ -248,6 +252,8 @@ jobs:
           chmod +x ~/crypto-pilot/deploy/public-archive/run.sh
           mv -f ~/crypto-pilot/deploy/archive-mirror/run.sh.new ~/crypto-pilot/deploy/archive-mirror/run.sh
           chmod +x ~/crypto-pilot/deploy/archive-mirror/run.sh
+          mv -f ~/crypto-pilot/deploy/ml-train/run.sh.new ~/crypto-pilot/deploy/ml-train/run.sh
+          chmod +x ~/crypto-pilot/deploy/ml-train/run.sh
           systemctl --user daemon-reload
           systemctl --user enable --now crypto-pilot-backup.timer
           systemctl --user enable --now crypto-pilot-liveness.timer
@@ -261,4 +267,5 @@ jobs:
           vps_verify_stable 45 mhs-live-daemon market-normalizer
           systemctl --user enable --now crypto-pilot-public-archive.timer
           systemctl --user enable --now crypto-pilot-archive-mirror.timer
+          systemctl --user enable --now crypto-pilot-ml-train.timer
           EOF

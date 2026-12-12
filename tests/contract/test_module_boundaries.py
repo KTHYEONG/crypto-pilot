@@ -412,7 +412,7 @@ def test_source_module_size_budget() -> None:
         # spec 34 part 3: build-venue-halts operator command next to build-settlement-registry.
         # spec 43 part 1: collect-delisting-announcements operator command and atomic evidence write.
         # spot-universe registration only; the command body lives in data_spot_universe.py.
-        "src/cli/commands/data.py": 728,
+        "src/cli/commands/data.py": 737,  # ml-history-sync operator command (ML tilt history store).
         # Declare-once request schema: each MHS option is exactly one field plus CLI metadata.
         "src/lab/mhs/contracts.py": 878,
         # Checkpoint advancement, retention and the loop stay co-located for review;
@@ -427,7 +427,7 @@ def test_source_module_size_budget() -> None:
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
         "src/engine/strategy_backtest.py": 822,  # ML tilt 1h-native training source mode.
         # ML tilt (C1): strategy/account --ml-tilt-models and the ml-train command.
-        "src/cli/commands/backtest.py": 815,  # ml-train 1h-native source and beyond_until line.
+        "src/cli/commands/backtest.py": 825,  # ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand.
     }
     measured = {
         str(path): len(path.read_text(encoding="utf-8").splitlines())

@@ -1,0 +1,11 @@
+[Unit]
+Description=crypto-pilot ML tilt boundary retrain (one-shot, low priority)
+OnFailure=kca-alert@%n.service
+
+[Service]
+Type=oneshot
+Nice=10
+TimeoutStartSec=80min
+# 75 (EX_TEMPFAIL) means deferred for memory, disk, or a busy lock; the next timer run retries.
+SuccessExitStatus=75
+ExecStart=%h/crypto-pilot/deploy/ml-train/run.sh
