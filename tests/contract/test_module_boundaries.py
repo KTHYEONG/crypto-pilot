@@ -95,7 +95,7 @@ def test_file_size_budget() -> None:
     budget_bytes = 60 * 1024
     # frozen at measured size; growth fails, shrink requires deleting/lowering the entry.
     frozen_oversized = {
-        "tests/unit/live/test_scheduler.py": 174396,  # spec 17 gate tests; ML tilt manifest/retrain-due cases; IP-ban aware backoff cases; release-latency buffer default.
+        "tests/unit/live/test_scheduler.py": 171952,  # spec 17 gate tests; ML tilt manifest cases (staged boundary alerts moved to test_ml_tilt_alerts.py); IP-ban aware backoff cases; release-latency buffer default.
         "tests/unit/live/test_runner_shadow_cycle.py": 99784,  # exec depth readiness stub signature and result.
         "tests/unit/live/test_runner_ledger.py": 63891,
         # venue-findings hardening: 2xx ack, ban horizon, unknown-outcome body and server-time cases.
@@ -388,6 +388,7 @@ def test_source_module_size_budget() -> None:
         "src/live/runner.py": 2139,  # ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold).
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
         "src/live/scheduler.py": 1129,  # IP-ban aware retry backoff; pre-release kline prefetch slots.
+        "src/live/alerting.py": 707,  # ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).
         # Shared post/unknown-submission primitives retain the executor lifecycle and contracts.
         "src/live/executor.py": 2237,  # flip close-leg gate, window budget, identity guard; paper tape-through fills.
         "src/live/tax_ledger.py": 1209,
@@ -499,8 +500,8 @@ def test_no_function_exceeds_length_budget() -> None:
     frozen = {
         "src/live/runner.py::run_shadow_cycle": 434,  # exec depth readiness gate wiring; paper tape feed and latency audit.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
-        "src/live/scheduler.py::run_daemon": 366,  # pre-release prefetch slot loop; ML tilt retrain-due alert.
-        "src/live/strategy_signal.py::run_strategy_signal_step": 321,  # ML tilt warm-up panel and boundary report.
+        "src/live/scheduler.py::run_daemon": 370,  # pre-release prefetch slot loop; ML tilt staged boundary alert loop (+4 lines over the retrain-due block).
+        "src/live/strategy_signal.py::run_strategy_signal_step": 325,  # ML tilt warm-up panel and boundary report; next-boundary trainable_from (+4 lines).
         "src/engine/account_ledger.py::replay_account": 282,
         "src/lab/mhs/evaluation/windows.py::_book_outcome": 368,
         "src/engine/execution/window_stream.py::_iter_mhs_execution_windows": 382,

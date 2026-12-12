@@ -1281,10 +1281,14 @@ def test_ml_tilt_report_discloses_next_boundary_readiness(layout: dict[str, Path
     boundary = pd.Timestamp("2026-12-25", tz="UTC")
     monkeypatch.setattr(signal_mod, "build_live_strategy_book", lambda *a, **k: real_build(*a, **{**k, "ml_tilt_model_dir": None}))
     monkeypatch.setattr(signal_mod, "live_ml_warmup_days", lambda: 0)
+    trainable_from = pd.Timestamp("2025-12-24", tz="UTC")
     monkeypatch.setattr(signal_mod, "ml_tilt_next_boundary_status", lambda model_dir, after: (boundary, False))
+    monkeypatch.setattr(signal_mod, "ml_tilt_trainable_from", lambda b: trainable_from if b == boundary else None)
     report = _run(_DAY, layout, ml_tilt_model_dir=layout["weights"].parent / "models")
     assert report.ml_tilt_next_boundary == boundary
     assert report.ml_tilt_next_boundary_ready is False
+    assert report.ml_tilt_next_boundary_trainable_from == trainable_from
     payload = json.loads(_report_path(layout).read_text(encoding="utf-8"))
     assert payload["ml_tilt_next_boundary"] == boundary.isoformat()
     assert payload["ml_tilt_next_boundary_ready"] is False
+    assert payload["ml_tilt_next_boundary_trainable_from"] == trainable_from.isoformat()

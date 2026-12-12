@@ -34,8 +34,10 @@ from src.live.audit import AUDIT_LOG_ROOT, prune_old_audit_logs
 from src.live.deadman import DeadmanPinger
 from src.live.derisk import UNRESOLVED_ORDERS_REASON
 from src.live.lifecycle import ShutdownFlag, install_shutdown_handlers  # noqa: F401
+from src.live.ml_tilt_alerts import ml_tilt_boundary_alerts
 from src.live.runner import CycleReport, cycle_stage_durations, run_shadow_cycle
 from src.live.settings import LiveSettings
+from src.strategy.ml_tilt_status import read_ml_tilt_train_status
 from src.strategy.targets import FLOW_MOM_TOP20
 
 logger = logging.getLogger("LiveScheduler")
@@ -349,14 +351,6 @@ def _default_venue_capture(settings: LiveSettings, decision_time: pd.Timestamp) 
     except Exception as exc:  # noqa: BLE001
         logger.warning("[DATA] stage=venue_capture status=FAILED error=%s", exc)
         return "failed"
-
-
-def _ml_tilt_retrain_due(report: Any, decision_time: pd.Timestamp, warn_days: int) -> bool:
-    """True when the next ML retrain boundary is within ``warn_days`` and its model is not stored yet."""
-    boundary = getattr(report, "ml_tilt_next_boundary", None)
-    if boundary is None or getattr(report, "ml_tilt_next_boundary_ready", None) is not False:
-        return False
-    return bool(boundary - decision_time <= pd.Timedelta(days=int(warn_days)))
 
 
 def _default_strategy_step(target: pd.Timestamp, settings: LiveSettings, weights_path: Path) -> StrategyStepReport:
@@ -1021,10 +1015,14 @@ def run_daemon(
             continue
         if shutdown is not None and shutdown.requested:
             break
-        if strategy_report is not None and _ml_tilt_retrain_due(strategy_report, target, settings.ml_tilt_retrain_warn_days):
-            _daemon_alert(settings, event="ml_tilt_retrain_due",
-                          detail=f"next_boundary={strategy_report.ml_tilt_next_boundary.date().isoformat()} model=missing",
-                          decision_time=target, now=now_fn())
+        if strategy_report is not None:
+            for alert in ml_tilt_boundary_alerts(
+                strategy_report, decision_time=target, now=now_fn(),
+                warn_days=settings.ml_tilt_retrain_warn_days,
+                train_status=read_ml_tilt_train_status(Path(settings.ml_tilt_train_status_path)),
+                deadline_offset=DECISION_RELEASE_OFFSET,
+            ):
+                _daemon_alert(settings, event=alert.event, detail=alert.detail, decision_time=target, now=now_fn(), dedupe_key=alert.dedupe_key)
         if strategy_report is not None and float(getattr(strategy_report, "venue_snapshot_age_days", 0.0) or 0.0) > settings.venue_rules_warn_age_days:
             _daemon_alert(settings, event="venue_rules_stale",
                           detail=f"age_days={float(getattr(strategy_report, 'venue_snapshot_age_days', 0.0)):.1f} snapshot={getattr(strategy_report, 'venue_snapshot', '')}",

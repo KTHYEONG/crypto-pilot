@@ -33,6 +33,7 @@ from src.live.strategy_book import (
     extend_unit_history,
     live_ml_warmup_days,
     ml_tilt_next_boundary_status,
+    ml_tilt_trainable_from,
     snapshot_gap_blocked_decisions,
     unit_proxy_returns,
 )
@@ -113,6 +114,7 @@ class StrategyStepReport:
     ml_tilt_digest: str | None = None
     ml_tilt_next_boundary: pd.Timestamp | None = None
     ml_tilt_next_boundary_ready: bool | None = None
+    ml_tilt_next_boundary_trainable_from: pd.Timestamp | None = None
 
 
 def _read_unit_series(path: Path, label: str, *, artifact_key: SecretStr | None = None) -> pd.Series:
@@ -469,8 +471,10 @@ def run_strategy_signal_step(
     names = int((levered.to_numpy(dtype="float64") != 0.0).sum())
     next_boundary_at: pd.Timestamp | None = None
     next_boundary_ready: bool | None = None
+    next_trainable_at: pd.Timestamp | None = None
     if ml_tilt_model_dir is not None:
         next_boundary_at, next_boundary_ready = ml_tilt_next_boundary_status(Path(ml_tilt_model_dir), day)
+        next_trainable_at = ml_tilt_trainable_from(next_boundary_at)
     report = StrategyStepReport(
         decision_day=day, exposure=float(exposure), equity_usdt=float(equity),
         gross_weight=gross, names=names, unit_observations=len(past),
@@ -481,6 +485,7 @@ def run_strategy_signal_step(
         decision_bar_missing=len(gap_refresh),
         venue_gap_excluded=tuple(sorted(gap_venue)), ml_tilt_digest=book.ml_tilt_digest,
         ml_tilt_next_boundary=next_boundary_at, ml_tilt_next_boundary_ready=next_boundary_ready,
+        ml_tilt_next_boundary_trainable_from=next_trainable_at,
     )
     existing = load_weights_frame(Path(weights_path), artifact_key=artifact_key)
     if not existing.empty and day in existing.index:
@@ -512,6 +517,7 @@ def run_strategy_signal_step(
         "ml_tilt_digest": report.ml_tilt_digest,
         "ml_tilt_next_boundary": None if report.ml_tilt_next_boundary is None else report.ml_tilt_next_boundary.isoformat(),
         "ml_tilt_next_boundary_ready": report.ml_tilt_next_boundary_ready,
+        "ml_tilt_next_boundary_trainable_from": None if report.ml_tilt_next_boundary_trainable_from is None else report.ml_tilt_next_boundary_trainable_from.isoformat(),
         "written": report.written,
         "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
     }

@@ -31,6 +31,7 @@ from src.strategy.ml_tilt import (
     apply_ml_tilt,
     ema_warmup_days,
     ema_warmup_start,
+    label_data_end,
     load_model_set,
     member_rank_features,
     ml_scores,
@@ -212,6 +213,15 @@ def ml_tilt_next_boundary_status(model_dir: Path, after: pd.Timestamp) -> tuple[
     boundary = next_boundary(values, after)
     stored = {model.boundary for model in load_model_set(Path(model_dir), values=values)}
     return boundary, boundary in stored
+
+
+def ml_tilt_trainable_from(boundary: pd.Timestamp) -> pd.Timestamp:
+    """Earliest UTC instant the ``boundary`` model can be trained: its label data end.
+
+    Raises:
+        DataIntegrityError: The store has no ``[ml_tilt]`` section.
+    """
+    return label_data_end(_required_ml_tilt_values(), boundary, entry_hour_utc=FLOW_MOM_TOP20.entry_hour_utc)
 
 
 def _apply_live_ml_tilt(
