@@ -216,7 +216,7 @@ def test_rehearse_never_writes_models_or_status(env: dict[str, object]) -> None:
     assert _listing(models) == before
     assert not env["status"].exists()  # type: ignore[attr-defined]
     assert not (models / ".staging").exists()
-    assert os.listdir(models) == sorted(before)
+    assert sorted(os.listdir(models)) == sorted(before)
 
 
 def test_one_boundary_per_run(env: dict[str, object]) -> None:
