@@ -43,9 +43,11 @@ against its stored predecessor. It prints one JSON line and never writes the sta
   quiet window. The 00:20 slot is primary: the live 1h lake is written only by the daemon cycle (about 23:00-23:32 UTC),
   so the first trainable moment for boundary day B is after the B-1 cycle. At 21:15 on B-1 the lake still ends one
   hour short of `label_data_end(B)`. The 21:15 slot is the retry.
-- The sync container (1 GiB) runs first. If it fails, training does not run. The training container (6 GiB)
+- The sync container (1 GiB) runs first. If it fails, training does not run. The training container (4 GiB)
   mounts the store read-only as the futures root and the strategy store read-only. Only the model directory and
   the status directory are writable. Neither container gets secrets.
+  Training features are built from snapshot rows in column blocks and must stay bit-identical to
+  `member_rank_features`; the admission floor is 3.5 GiB of available memory.
 - Exit codes: 0 placed, up to date, or awaiting data; 75 deferred before the target boundary day; 1 deferred on or
   after it (the last chance before that boundary's cycle, so the failure alerts immediately); 3 rejected; 1 failed. A
   failed sync exits with its own code (4 capacity, 5 gap) and skips training. The timer tolerates 75 only.

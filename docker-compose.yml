@@ -169,7 +169,7 @@ services:
     init: true
     profiles: ["ml-train"]
     restart: "no"
-    mem_limit: 6g
+    mem_limit: 4g
     cpus: 1.0
     cpu_shares: 128
     environment:

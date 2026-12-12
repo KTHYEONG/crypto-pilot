@@ -52,6 +52,7 @@ from src.strategy.ml_tilt import (
     ml_tilt_signal_digest,
     values_digest,
 )
+from src.strategy.ml_tilt_snapshot import snapshot_member_rank_features
 from src.strategy.release import strategy_signal_digest
 from src.strategy.store import MlTiltValues, ml_tilt_values
 from src.strategy.targets import (
@@ -587,7 +588,7 @@ def build_ml_tilt_features(
         decision_index, source.census, strategy=strategy, base_spec=base_spec,
         settlement_registry=settlement_registry_for_root(source.root),
     )
-    return member_rank_features(
+    return snapshot_member_rank_features(
         source.hourly_panels, source.hourly_available_at, source.daily_close, source.daily_quote_volume,
         source.census, market_close=source.hourly_panels["close"], strategy=strategy, values=values,
         blocked_decisions=blocked,

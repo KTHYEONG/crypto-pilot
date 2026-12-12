@@ -652,16 +652,20 @@ def run_ml_train_command(args: argparse.Namespace) -> None:
         )
         source = load_strategy_source(request, settlement_audit="training_1h")
         features = build_ml_tilt_features(source, strategy, base_spec, values)
+        closes = source.hourly_panels["close"]
+        funding_by_symbol = source.funding_by_symbol
+        registry = settlement_registry_for_root(source.root)
+        del source
         rows = train_missing_boundaries(
             features,
-            entry_marks=source.hourly_panels["close"].shift(freq=pd.Timedelta(hours=1)),
-            funding_by_symbol=source.funding_by_symbol,
-            hourly_close=source.hourly_panels["close"],
+            entry_marks=closes.shift(freq=pd.Timedelta(hours=1)),
+            funding_by_symbol=funding_by_symbol,
+            hourly_close=closes,
             until=until,
             out_dir=args.out,
             values=values,
             strategy=strategy,
-            settlement_registry=settlement_registry_for_root(source.root),
+            settlement_registry=registry,
         )
     except (DataIntegrityError, ValueError, OSError) as exc:
         raise SystemExit(f"ml-train failed: {exc}") from exc

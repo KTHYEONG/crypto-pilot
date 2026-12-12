@@ -55,7 +55,7 @@ class MlTiltJobSpec:
 
 
 ML_TILT_JOB: Final = MlTiltJobSpec(
-    min_available_bytes=int(5.5 * 2**30),
+    min_available_bytes=int(3.5 * 2**30),
     source_start=pd.Timestamp("2021-01-01", tz="UTC"),
 )
 
@@ -193,15 +193,18 @@ def _fit(boundary: pd.Timestamp, values: MlTiltValues, spec: MlTiltJobSpec) -> M
     source = load_strategy_source(request, settlement_audit="training_1h")
     features = build_ml_tilt_features(source, strategy, base_spec, values)
     closes = source.hourly_panels["close"]
+    funding_by_symbol = source.funding_by_symbol
+    registry = settlement_registry_for_root(source.root)
+    del source
     return train_gated_boundary_model(
         features,
         entry_marks=closes.shift(freq=_HOUR),
-        funding_by_symbol=source.funding_by_symbol,
+        funding_by_symbol=funding_by_symbol,
         hourly_close=closes,
         boundary=boundary,
         values=values,
         strategy=strategy,
-        settlement_registry=settlement_registry_for_root(source.root),
+        settlement_registry=registry,
     )
 
 

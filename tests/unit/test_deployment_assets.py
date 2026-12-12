@@ -115,7 +115,7 @@ def test_docker_compose_memory_budget_fits_oci_a1_host() -> None:
     assert "container_name: market-normalizer" in compose
     assert "mem_limit: 768m" in compose
     assert "mem_limit: 1g" in compose
-    assert "mem_limit: 6g" in compose
+    assert "mem_limit: 4g" in compose
     assert "HARDWARE_MAX_WORKERS" not in compose
 
 
