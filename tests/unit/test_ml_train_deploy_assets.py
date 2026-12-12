@@ -35,7 +35,7 @@ def test_ml_train_timer_avoids_quiet_windows() -> None:
     starts = sorted(
         _minutes(f"{h}:{m}") for h, m in re.findall(r"OnCalendar=\*-\*-\* (\d\d):(\d\d):00 UTC", "\n".join(timer))
     )
-    assert starts == [_minutes("00:20"), _minutes("21:15")]
+    assert starts == [_minutes("00:20"), _minutes("21:25")]
     timeout = re.search(r"TimeoutStartSec=(\d+)min", service)
     assert timeout is not None
     quiet_start, quiet_end = _minutes("22:40"), _minutes("00:15")
@@ -52,6 +52,12 @@ def test_ml_train_service_alerts_on_failure_and_tolerates_deferral() -> None:
     assert "Nice=10" in service
     assert "OnFailure=kca-alert@%n.service" in service
     assert "SuccessExitStatus=75" in service
+    run_sh = (DEPLOY / "run.sh").read_text(encoding="utf-8")
+    training_cap = re.search(r"timeout --signal=TERM --kill-after=60 (\d+)m ", run_sh)
+    assert training_cap is not None
+    unit_timeout = re.search(r"TimeoutStartSec=(\d+)min", "\n".join(service))
+    assert unit_timeout is not None
+    assert int(training_cap.group(1)) + 1 < int(unit_timeout.group(1))  # +1 min: timeout --kill-after
     assert "ExecStart=%h/crypto-pilot/deploy/ml-train/run.sh" in service
 
 
@@ -137,7 +143,7 @@ def test_run_sh_quiet_window_and_lock(tmp_path: Path) -> None:
 
 
 def test_run_sh_failed_sync_skips_training(tmp_path: Path) -> None:
-    code, calls, _ = _run_sh(tmp_path, "21:15", sync_rc=5)
+    code, calls, _ = _run_sh(tmp_path, "21:25", sync_rc=5)
 
     assert code == 5
     lines = calls.read_text(encoding="utf-8").splitlines()
@@ -146,7 +152,7 @@ def test_run_sh_failed_sync_skips_training(tmp_path: Path) -> None:
 
 
 def test_run_sh_runs_sync_then_train_and_propagates_code(tmp_path: Path) -> None:
-    code, calls, _ = _run_sh(tmp_path, "21:15", train_rc=3)
+    code, calls, _ = _run_sh(tmp_path, "21:25", train_rc=3)
 
     assert code == 3
     lines = calls.read_text(encoding="utf-8").splitlines()
@@ -156,7 +162,7 @@ def test_run_sh_runs_sync_then_train_and_propagates_code(tmp_path: Path) -> None
 
 
 def test_run_sh_placed_path_exits_zero(tmp_path: Path) -> None:
-    code, calls, _ = _run_sh(tmp_path, "21:15")
+    code, calls, _ = _run_sh(tmp_path, "21:25")
 
     assert code == 0
     assert len(calls.read_text(encoding="utf-8").splitlines()) == 2

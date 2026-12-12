@@ -26,6 +26,7 @@ def _report(**overrides: object) -> BuildReport:
         "capacity_blocked": None,
         "anomalies": (),
         "listing_failed": (),
+        "quarantined_sources": 0,
     }
     values.update(overrides)
     return BuildReport(**values)  # type: ignore[arg-type]
@@ -72,6 +73,7 @@ def test_execute_requires_byte_inputs(tmp_path: Path) -> None:
         (_report(anomalies=("format_drift:x",), failed_sources=1), 5),
         (_report(failed_sources=2), 3),
         (_report(listing_failed=("metrics",)), 3),
+        (_report(quarantined_sources=8), 0),
         (_report(), 0),
     ],
 )

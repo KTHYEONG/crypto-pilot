@@ -6,5 +6,7 @@ OnFailure=kca-alert@%n.service
 Type=oneshot
 Nice=10
 ExecStart=%h/crypto-pilot/deploy/archive-mirror/run.sh
-# The longest session starts 06:45 UTC; this ends it before the 23:03 live cycle.
-TimeoutStartSec=16h12min
+# Exit 75 is a deferred run (lock busy, nothing to do), not a failure.
+SuccessExitStatus=75
+# Longest session 06:45-22:55 plus MIRROR_OVERRUN_GRACE_SEC (240 s) and timeout --kill-after (60 s) ends by 23:00; 23:01 with the AccuracySec margin, before the 23:03 live cycle.
+TimeoutStartSec=16h16min

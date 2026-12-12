@@ -98,6 +98,7 @@ def _setup_base(tmp_path: Path, *, with_orders: bool) -> dict[str, str]:
         "record": str(record),
         "log_dir": str(log_dir),
         "lock": str(lock),
+        "heavy_lock": str(tmp_path / "vps-heavy-io.lock"),
     }
 
 
@@ -115,6 +116,8 @@ def _run(
             "RCLONE_BIN": base["fake"],
             "REMOTE_ROOT": REMOTE_ROOT,
             "QUANT_GDRIVE_LOCK": base["lock"],
+            "VPS_HEAVY_IO_LOCK": base["heavy_lock"],
+            "VPS_HEAVY_IO_WAIT_S": "1",
             "LOG_DIR": base["log_dir"],
             "BACKUP_TODAY_UTC": TODAY,
             "BACKUP_NOW_EPOCH": str(_utc_epoch(6)),
@@ -237,6 +240,39 @@ def test_held_lock_blocks_all_drive_calls(tmp_path: Path) -> None:
     finally:
         holder.terminate()
         holder.wait(timeout=10)
+
+
+def test_heavy_io_lock_taken_before_drive_lock(tmp_path: Path) -> None:
+    base = _setup_base(tmp_path, with_orders=False)
+    holder = subprocess.Popen(  # noqa: S603 - fixed argv: flock + lock path in hermetic test
+        ["/usr/bin/flock", base["heavy_lock"], "sleep", "10"]
+    )
+    try:
+        time.sleep(0.5)
+        result = _run(base, tmp_path)
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)
+    assert result.returncode == 75
+    log = _log_text(base)
+    assert "step=heavy_io_lock status=busy rc=75" in log
+    assert "step=lock" not in log
+    assert _calls(base) == []
+
+
+def test_heavy_io_lock_released_after_data_step(tmp_path: Path) -> None:
+    base = _setup_base(tmp_path, with_orders=True)
+    result = _run(base, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    probe = subprocess.run(  # noqa: S603 - fixed argv: flock probe on hermetic lock path
+        ["/usr/bin/flock", "-n", base["heavy_lock"], "true"], capture_output=True, check=False
+    )
+    assert probe.returncode == 0
+
+
+def test_backup_unit_treats_deferred_exit_as_success() -> None:
+    unit = (ROOT / "deploy" / "backup" / "crypto-pilot-backup.service").read_text(encoding="utf-8")
+    assert "SuccessExitStatus=75" in unit.splitlines()
 
 
 def test_secrets_never_leave_host(tmp_path: Path) -> None:
@@ -542,7 +578,7 @@ def test_archive_versions_retention_is_seven_days(tmp_path: Path) -> None:
 def test_single_shared_lock(tmp_path: Path) -> None:
     _ = tmp_path
     text = SCRIPT.read_text(encoding="utf-8")
-    assert text.count("flock -w") == 1
+    assert text.count('flock -w "$LOCK_WAIT_SEC"') == 1
     archive_section = text.split("Step: public_archive", 1)[1].split("Step: prune", 1)[0]
     assert "flock" not in archive_section
 

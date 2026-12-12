@@ -127,6 +127,7 @@ def _env(harness: dict[str, Path], **overrides: str) -> dict[str, str]:
         "QUANT_GDRIVE_LOCK": str(harness["lock"]),
         "LOCK_WAIT_SEC": "1",
         "MIRROR_DEADLINE_UTC": "23:59",
+        "MIRROR_NOW_UTC": "12:00",
         "FAKE_RECORD": str(tmp / "record.jsonl"),
         "FAKE_STATE": str(harness["state"]),
     }
@@ -335,13 +336,55 @@ def test_quiet_window_does_nothing(harness: dict[str, Path], now: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("now", "end"), [("00:15", "06:10"), ("06:09", "06:10"), ("06:45", "22:55"), ("13:40", "22:55"), ("22:54", "22:55")]
+    ("now", "build_deadline"),
+    [("00:15", "06:00"), ("06:45", "22:45"), ("13:40", "22:45"), ("22:44", "22:45")],
 )
-def test_session_ends_at_the_next_quiet_window(harness: dict[str, Path], now: str, end: str) -> None:
+def test_build_deadline_reserves_flush_time(harness: dict[str, Path], now: str, build_deadline: str) -> None:
     result, calls = _run(harness, MIRROR_DEADLINE_UTC="", MIRROR_NOW_UTC=now, FAKE_BUILD_SEQ="0|0|false")
     assert result.returncode == 0, result.stdout + result.stderr
     (build,) = _builds(calls)
-    assert build[build.index("--deadline") + 1] == end
+    assert build[build.index("--deadline") + 1] == build_deadline
+
+
+@pytest.mark.parametrize("now", ["06:09", "22:50", "22:54"])
+def test_no_new_round_inside_reserve(harness: dict[str, Path], now: str) -> None:
+    _stage_outbox(harness["root"])
+    result, calls = _run(harness, MIRROR_DEADLINE_UTC="", MIRROR_NOW_UTC=now, FAKE_BUILD_SEQ="0|1|false")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _builds(calls) == []
+    assert [c for c in calls if c.get("bin") == "rclone" and c["argv"][0] == "copy" and "files_from" in c]
+
+
+@pytest.mark.parametrize(("end", "expected"), [("00:05", "23:55"), ("23:59", "23:49"), ("00:00", "23:50")])
+def test_build_deadline_wraps_midnight(harness: dict[str, Path], end: str, expected: str) -> None:
+    # session_end never wraps past midnight, so the wrap-safe arithmetic is exercised on the extracted function alone.
+    source = SCRIPT.read_text(encoding="utf-8")
+    functions = "".join(
+        re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", source, re.MULTILINE | re.DOTALL).group(0) + "\n"
+        for name in ("minutes_of", "build_deadline")
+    )
+    driver = harness["tmp"] / "driver.sh"
+    driver.write_text(functions + 'build_deadline\n', encoding="utf-8")
+    result = subprocess.run(  # noqa: S603 - fixed argv: extracted pure-bash helpers in hermetic test
+        ["/bin/bash", str(driver)],
+        env={"PATH": "/usr/bin:/bin", "MIRROR_DEADLINE_UTC": end, "MIRROR_FLUSH_RESERVE_SEC": "600"},
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
+
+
+def test_service_timeout_covers_session_and_grace() -> None:
+    unit = (ROOT / "deploy" / "archive-mirror" / "crypto-pilot-archive-mirror.service").read_text(encoding="utf-8")
+    script = SCRIPT.read_text(encoding="utf-8")
+    grace = int(re.search(r'MIRROR_OVERRUN_GRACE_SEC="\$\{MIRROR_OVERRUN_GRACE_SEC:-(\d+)\}"', script).group(1))
+    timeout_s = re.search(r"^TimeoutStartSec=(\d+)h(\d+)min$", unit, re.MULTILINE)
+    assert timeout_s, unit
+    start = 6 * 3600 + 45 * 60
+    limit = start + int(timeout_s.group(1)) * 3600 + int(timeout_s.group(2)) * 60
+    longest_session_end = 22 * 3600 + 55 * 60
+    assert longest_session_end + grace + 60 < limit < 23 * 3600 + 3 * 60
+    assert "SuccessExitStatus=75" in unit
 
 
 @pytest.mark.parametrize(
@@ -381,7 +424,8 @@ def test_upload_cut_at_max_duration_is_deferred(harness: dict[str, Path]) -> Non
 def test_overrunning_build_is_terminated_and_deferred(harness: dict[str, Path]) -> None:
     started = time.monotonic()
     result, calls = _run(
-        harness, MIRROR_NOW_UTC="10:00", MIRROR_DEADLINE_UTC="10:01", MIRROR_OVERRUN_GRACE_SEC="-57",
+        harness, MIRROR_NOW_UTC="10:00", MIRROR_DEADLINE_UTC="10:01", MIRROR_FLUSH_RESERVE_SEC="0",
+        MIRROR_OVERRUN_GRACE_SEC="-57",
         FAKE_BUILD_SLEEP="60",
     )
     assert time.monotonic() - started < 40

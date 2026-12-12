@@ -38,11 +38,11 @@ against its stored predecessor. It prints one JSON line and never writes the sta
 
 ## Schedule and isolation
 
-- systemd timer `crypto-pilot-ml-train` runs `deploy/ml-train/run.sh` at two slots, 00:20 and 21:15 UTC. The run
+- systemd timer `crypto-pilot-ml-train` runs `deploy/ml-train/run.sh` at two slots, 00:20 and 21:25 UTC. The run
   refuses to start inside 22:40-00:15 UTC and takes a lock, so runs never overlap. Each slot ends before the next
   quiet window. The 00:20 slot is primary: the live 1h lake is written only by the daemon cycle (about 23:00-23:32 UTC),
-  so the first trainable moment for boundary day B is after the B-1 cycle. At 21:15 on B-1 the lake still ends one
-  hour short of `label_data_end(B)`. The 21:15 slot is the retry.
+  so the first trainable moment for boundary day B is after the B-1 cycle. At 21:25 on B-1 the lake still ends one
+  hour short of `label_data_end(B)`. The 21:25 slot is the retry; it starts after the krx host disk watch (21:10).
 - The sync container (1 GiB) runs first. If it fails, training does not run. The training container (4 GiB)
   mounts the store read-only as the futures root and the strategy store read-only. Only the model directory and
   the status directory are writable. Neither container gets secrets.

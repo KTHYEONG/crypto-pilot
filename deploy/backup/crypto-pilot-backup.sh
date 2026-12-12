@@ -15,6 +15,9 @@ RCLONE_BIN="${RCLONE_BIN:-$(command -v rclone 2>/dev/null || echo "$HOME/.local/
 REMOTE_ROOT="${REMOTE_ROOT:-gdrive:quant-lake/live/crypto-pilot}"
 QUANT_GDRIVE_LOCK="${QUANT_GDRIVE_LOCK:-/run/user/$(id -u)/quant-gdrive.lock}"
 LOCK_WAIT_SEC="${LOCK_WAIT_SEC:-7200}"
+# Host-wide heavy-I/O lock (C2): taken before the Drive lock (C2a order), held only across the local data walk.
+VPS_HEAVY_IO_LOCK="${VPS_HEAVY_IO_LOCK:-/run/user/$(id -u)/vps-heavy-io.lock}"
+VPS_HEAVY_IO_WAIT_S="${VPS_HEAVY_IO_WAIT_S:-3600}"
 VERSION_RETENTION_DAYS="${VERSION_RETENTION_DAYS:-30}"
 ARCHIVE_VERSION_RETENTION_DAYS="${ARCHIVE_VERSION_RETENTION_DAYS:-7}"
 OPS_LOG_RETENTION_DAYS="${OPS_LOG_RETENTION_DAYS:-30}"
@@ -26,7 +29,7 @@ LOG_DIR="${LOG_DIR:-$HOME/logs}"
 LOG_FILE="${LOG_DIR}/crypto-pilot-backup-${BACKUP_TODAY_UTC}.log"
 
 mkdir -p "$LOG_DIR"
-mkdir -p "$(dirname "$QUANT_GDRIVE_LOCK")"
+mkdir -p "$(dirname "$QUANT_GDRIVE_LOCK")" "$(dirname "$VPS_HEAVY_IO_LOCK")"
 touch "$QUANT_GDRIVE_LOCK"
 
 log_line() {
@@ -105,6 +108,12 @@ prune_ops_logs() {
 LOG_RETENTION_FAILED=0
 prune_ops_logs || LOG_RETENTION_FAILED=1
 
+exec {HEAVY_FD}>"$VPS_HEAVY_IO_LOCK"
+if ! flock -w "$VPS_HEAVY_IO_WAIT_S" "$HEAVY_FD"; then
+  log_line "[SYS] stage=gdrive_backup step=heavy_io_lock status=busy rc=75"
+  exit 75
+fi
+
 exec {LOCK_FD}>"$QUANT_GDRIVE_LOCK"
 if ! flock -w "$LOCK_WAIT_SEC" "$LOCK_FD"; then
   log_line "[SYS] stage=gdrive_backup step=lock status=failed"
@@ -130,6 +139,7 @@ else
   log_line "[SYS] stage=gdrive_backup step=data status=failed rc=$DATA_RC"
   FAILED=1
 fi
+exec {HEAVY_FD}>&-
 
 # Step: orders (live-only order events).
 ORDERS_SRC="$CRYPTO_PILOT_ROOT/logs/live/orders"

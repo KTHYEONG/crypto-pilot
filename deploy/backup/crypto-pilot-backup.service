@@ -6,3 +6,4 @@ OnFailure=kca-alert@%n.service
 Type=oneshot
 ExecStart=%h/crypto-pilot/deploy/backup/crypto-pilot-backup.sh
 TimeoutStartSec=5h
+SuccessExitStatus=75

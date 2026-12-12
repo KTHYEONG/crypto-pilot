@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Daily ML tilt boundary retrain (timer 21:15 UTC): syncs the never-pruned history store, then trains at most one boundary
+# Daily ML tilt boundary retrain (timer 21:25 UTC): syncs the never-pruned history store, then trains at most one boundary
 # in a memory-capped container. Training never runs inside the live daemon. Nothing here deletes files.
 set -uo pipefail
 
@@ -65,7 +65,7 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 rc=0
-timeout --signal=TERM --kill-after=60 75m \
+timeout --signal=TERM --kill-after=60 60m \
   docker compose --profile ml-train run --rm --no-deps ml-train >> "$LOG_FILE" 2>&1 || rc=$?
 log_line "[SYS] stage=ml_train step=boundary_job rc=$rc"
 log_line "[SYS] stage=ml_train step=done rc=$rc"

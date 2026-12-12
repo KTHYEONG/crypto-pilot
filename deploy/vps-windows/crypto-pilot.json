@@ -1,0 +1,1 @@
+{"project": "crypto-pilot", "windows": [{"name": "daily_cycle", "tz": "UTC", "days": "daily", "start": "22:45", "end": "23:45"}]}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,8 +11,9 @@ from src.market_data.mirror import packing
 from src.market_data.mirror.config import MirrorConfig
 from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS
 from src.market_data.mirror.index import load_index
+from src.market_data.mirror.integrity import IntegrityFailure
 from src.market_data.mirror.planning import DatasetPlan
-from tests.unit.market_data.mirror.conftest import FakeVision, zip_of
+from tests.unit.market_data.mirror.conftest import FakeVision, md5_hex, zip_of
 
 NOW = datetime(2024, 3, 2, 12, 0, tzinfo=UTC)
 ROOT_PREFIX = "data/futures/um/daily/bookDepth/"
@@ -385,3 +387,74 @@ def test_daily_gap_is_reported_once(tmp_path: Path) -> None:
 
     assert first == ["daily_gap:klines:1"]
     assert second == []
+
+
+def _run_at(fake: FakeVision, config: MirrorConfig, now: datetime):  # type: ignore[no-untyped-def]
+    _drop_listing_cache(config)
+    return build_mod.build_chunk(fake, config, remote_bytes=0, drive_free_bytes=10**15, now=now, deadline=None)
+
+
+BAD_DAY = datetime(2024, 3, 2, tzinfo=UTC)
+
+
+def test_quarantined_failure_does_not_fail_build(fake_vision: FakeVision, tmp_path: Path) -> None:
+    keys = [_key(f"SYM{number}USDT", "2024-01-01") for number in range(8)]
+    for key in keys:
+        fake_vision.put(key, zip_of(_csv("2024-01-01")), etag="0" * 32)
+    config = _config(tmp_path)
+
+    reports = [_run_at(fake_vision, config, BAD_DAY + timedelta(hours=hours)) for hours in (0, 12, 24)]
+
+    assert [r.failed_sources for r in reports] == [8, 8, 0]
+    assert [r.quarantined_sources for r in reports] == [0, 0, 8]
+    assert reports[-1].built_sources == 0
+    status = json.loads((config.status_dir / "mirror_status.json").read_text(encoding="utf-8"))
+    assert sorted(status["quarantined_sources"]) == sorted(keys)
+    assert status["quarantined_sources"][keys[0]] == {"first_seen": BAD_DAY.isoformat(), "runs": 3}
+
+
+def test_unquarantined_integrity_failure_still_fails(fake_vision: FakeVision, tmp_path: Path) -> None:
+    fake_vision.put(_key("BTCUSDT", "2024-01-01"), zip_of(_csv("2024-01-01")), etag="0" * 32)
+
+    report = _run_at(fake_vision, _config(tmp_path), BAD_DAY)
+
+    assert report.failed_sources == 1
+    assert report.quarantined_sources == 0
+
+
+def test_verified_quarantined_key_publishes_and_clears(fake_vision: FakeVision, tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    fake_vision.put(key, zip_of(_csv("2024-01-01")), etag="0" * 32)
+    config = _config(tmp_path)
+    for hours in (0, 12, 24):
+        _run_at(fake_vision, config, BAD_DAY + timedelta(hours=hours))
+    good = zip_of(_csv("2024-01-01"))
+    fake_vision.put(key, good, etag=md5_hex(good))
+
+    report = _run_at(fake_vision, config, BAD_DAY + timedelta(hours=36))
+
+    assert report.built_sources == 1
+    assert report.quarantined_sources == 0
+    assert report.failed_sources == 0
+    assert json.loads((config.status_dir / "mirror_status.json").read_text(encoding="utf-8"))["quarantined_sources"] == {}
+
+
+def test_integrity_mismatch_reported_separately_from_not_found(fake_vision: FakeVision, tmp_path: Path) -> None:
+    import hashlib
+
+    from src.market_data.mirror.planning import SourceRef
+
+    mismatched = _key("BTCUSDT", "2024-01-01")
+    data = zip_of(_csv("2024-01-01"))
+    fake_vision.put(mismatched, data, etag="0" * 32)
+    ref = SourceRef(key=mismatched, etag="0" * 32, size=len(data), symbol="BTCUSDT", period="2024-01-01")
+    missing = SourceRef(key=_key("ETHUSDT", "2024-01-01"), etag="0" * 32, size=1, symbol="ETHUSDT", period="2024-01-01")
+
+    failure = packing._fetch_one(fake_vision, ref, tmp_path / "a.zip")
+    absent = packing._fetch_one(fake_vision, missing, tmp_path / "b.zip")
+
+    assert failure == IntegrityFailure(
+        key=mismatched, etag="0" * 32, observed_sha256=hashlib.sha256(data).hexdigest()
+    )
+    assert absent is None
+    assert not (tmp_path / "a.zip").exists()

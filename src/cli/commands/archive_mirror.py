@@ -63,7 +63,7 @@ def _run_build(args: argparse.Namespace) -> None:
     config = _config(args)
     deadline = _parse_deadline(args.deadline, now) if args.deadline else None
     if deadline is not None and now >= deadline:
-        report = BuildReport(0, 0, 0, 0, 0, 0, True, None, (), ())
+        report = BuildReport(0, 0, 0, 0, 0, 0, True, None, (), (), 0)
         _print_json(dataclasses.asdict(report))
         return
     downloader = BinanceVisionDownloader()

@@ -178,6 +178,18 @@ jobs:
           printf '* %s\n' "$VPS_HOST_KEY" > ~/.ssh/known_hosts_vps
           SSH_OPTS="-i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_vps -o ConnectTimeout=20"
           PARAMS="deploy/mhs"
+          # 공용 critical-window 캘린더(C3): 다른 프로젝트 창이 열려 있으면 기다린다. 게이트 스크립트가 없으면 통과.
+          # 자기 idle gate보다 먼저 둔다: 긴 대기 뒤에 데몬 사이클 판정을 다시 받아야 하기 때문.
+          STAGE=window_gate
+          set +e
+          ssh $SSH_OPTS "$REMOTE_USER@$HOST" 'if [ -f ~/.local/lib/vps-host/vps_window_gate.py ]; then python3 ~/.local/lib/vps-host/vps_window_gate.py --exclude-project crypto-pilot --wait --max-wait-s 5400; fi'
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=vps-deploy/crypto-pilot/window_gate::rc=${rc} side=runner"
+            exit "$rc"
+          fi
+
           waited=0
           while true; do
             ssh $SSH_OPTS "$REMOTE_USER@$HOST" "cat ~/crypto-pilot/data/state/live_daemon_heartbeat.json 2>/dev/null || true" > heartbeat.json
@@ -226,10 +238,12 @@ jobs:
           ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/crypto-pilot/deploy/archive-mirror ~/crypto-pilot/data/archive_mirror"
           scp $SSH_OPTS deploy/archive-mirror/run.sh "$REMOTE_USER@$HOST:~/crypto-pilot/deploy/archive-mirror/run.sh.new"
           scp $SSH_OPTS deploy/archive-mirror/crypto-pilot-archive-mirror.service deploy/archive-mirror/crypto-pilot-archive-mirror.timer "$REMOTE_USER@$HOST:~/.config/systemd/user/"
-          # ML tilt 경계 재학습(호스트 타이머 21:15 UTC): 이력 스토어 동기화 후 경계 모델 1개를 격리 컨테이너에서 학습.
+          # ML tilt 경계 재학습(호스트 타이머 21:25 UTC): 이력 스토어 동기화 후 경계 모델 1개를 격리 컨테이너에서 학습.
           ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/crypto-pilot/deploy/ml-train ~/crypto-pilot/data/ml_history ~/crypto-pilot/data/state/ml_tilt_train"
           scp $SSH_OPTS deploy/ml-train/run.sh "$REMOTE_USER@$HOST:~/crypto-pilot/deploy/ml-train/run.sh.new"
           scp $SSH_OPTS deploy/ml-train/crypto-pilot-ml-train.service deploy/ml-train/crypto-pilot-ml-train.timer "$REMOTE_USER@$HOST:~/.config/systemd/user/"
+          ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/.config/vps-windows"
+          scp $SSH_OPTS deploy/vps-windows/crypto-pilot.json "$REMOTE_USER@$HOST:~/.config/vps-windows/crypto-pilot.json"
 
           # PAT/USER는 로컬에서 확장해 원격 스크립트에 주입(GitHub PAT 문자셋은 셸 안전).
           STAGE=remote

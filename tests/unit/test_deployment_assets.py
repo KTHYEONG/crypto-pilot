@@ -986,7 +986,7 @@ def test_idle_gate_failure_emits_stage_annotation() -> None:
 
     annotation = "::error title=vps-deploy/crypto-pilot/idle_gate::rc=${rc}"
     assert annotation in workflow
-    assert workflow.index(annotation) < workflow.index('exit "$rc"')
+    assert workflow.index(annotation) < workflow.index('exit "$rc"', workflow.index(annotation))
 
 
 def test_docker_context_excludes_tests() -> None:
@@ -1201,3 +1201,30 @@ def test_workflow_ships_archive_mirror() -> None:
     enable = workflow.index("systemctl --user enable --now crypto-pilot-archive-mirror.timer")
     assert enable > workflow.index("vps_verify_stable")
 
+
+
+def test_vps_window_file_publishes_only_the_daily_cycle() -> None:
+    import json
+
+    root = Path(__file__).resolve().parents[2]
+    published = json.loads((root / "deploy" / "vps-windows" / "crypto-pilot.json").read_text(encoding="utf-8"))
+    assert published == {
+        "project": "crypto-pilot",
+        "windows": [{"name": "daily_cycle", "tz": "UTC", "days": "daily", "start": "22:45", "end": "23:45"}],
+    }
+
+
+def test_deploy_workflow_installs_window_file_and_gates_only_when_reader_present() -> None:
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    assert 'scp $SSH_OPTS deploy/vps-windows/crypto-pilot.json "$REMOTE_USER@$HOST:~/.config/vps-windows/crypto-pilot.json"' in workflow
+    assert "mkdir -p ~/.config/vps-windows" in workflow
+    gate = (
+        "if [ -f ~/.local/lib/vps-host/vps_window_gate.py ]; then python3 ~/.local/lib/vps-host/vps_window_gate.py "
+        "--exclude-project crypto-pilot --wait --max-wait-s 5400; fi"
+    )
+    assert gate in workflow
+    assert "::error title=vps-deploy/crypto-pilot/window_gate::" in workflow
+    idle = workflow.index("python3 -m src.application.ops.daemon_idle_gate")
+    # The shared gate precedes the own idle gate: a long wait must be followed by a fresh daemon-cycle check.
+    assert workflow.index(gate) < idle < workflow.index("STAGE=stage_upload")

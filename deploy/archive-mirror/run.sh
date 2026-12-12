@@ -18,7 +18,9 @@ MIRROR_QUIET_UTC="${MIRROR_QUIET_UTC:-06:10-06:45 22:55-00:15}"
 MIRROR_DEADLINE_UTC="${MIRROR_DEADLINE_UTC:-}"
 MIRROR_NOW_UTC="${MIRROR_NOW_UTC:-}"
 # A build or upload still running this long after the session end is terminated (resumable next session).
-MIRROR_OVERRUN_GRACE_SEC="${MIRROR_OVERRUN_GRACE_SEC:-300}"
+MIRROR_OVERRUN_GRACE_SEC="${MIRROR_OVERRUN_GRACE_SEC:-240}"
+# The last build round stops this long before the session end so its flush (upload + confirm) finishes inside the session.
+MIRROR_FLUSH_RESERVE_SEC="${MIRROR_FLUSH_RESERVE_SEC:-600}"
 # One upload never keeps the shared Drive lock longer than this; other backups give up after a 2 h wait.
 MIRROR_MAX_LOCK_HOLD_SEC="${MIRROR_MAX_LOCK_HOLD_SEC:-1800}"
 MIRROR_MAX_CONFIRM_AGE_H="${MIRROR_MAX_CONFIRM_AGE_H:-72}"
@@ -88,13 +90,21 @@ session_end() {
   echo "$best_text"
 }
 
+# Prints the build deadline (session end minus the flush reserve, HH:MM, wrap-safe across midnight).
+build_deadline() {
+  local end secs
+  end="$(minutes_of "$MIRROR_DEADLINE_UTC")" || return 1
+  [[ "$MIRROR_FLUSH_RESERVE_SEC" =~ ^[0-9]+$ ]] || return 1
+  secs=$(((end * 60 - MIRROR_FLUSH_RESERVE_SEC) % 86400 + 86400))
+  secs=$((secs % 86400))
+  printf '%02d:%02d\n' $((secs / 3600)) $((secs % 3600 / 60))
+}
+
 seconds_left() {
   local now end
   now="$(minutes_of "$(now_hhmm)")" && end="$(minutes_of "$MIRROR_DEADLINE_UTC")" || { echo 0; return; }
   echo $(((end - now) * 60))
 }
-
-deadline_passed() { [ "$(seconds_left)" -le 0 ]; }
 
 # Hard bound for one container pass or upload: the time left plus the overrun grace.
 step_budget() {
@@ -246,15 +256,19 @@ drive_free() {
   printf '%s' "$out" | python3 -c 'import json,sys; print(int(json.load(sys.stdin)["free"]))'
 }
 
-# Runs build passes until the deadline, an empty pass, or a non-alert failure; alert codes 3 and 5 keep the backfill going.
+# Flushes before each build round and once more after the last one. Runs build passes until the build deadline,
+# an empty pass, or a non-alert failure; alert codes 3 and 5 keep the backfill going.
 build_loop() {
-  local round=0 remote free out rc built more
-  while ! deadline_passed; do
-    round=$((round + 1))
+  local round=0 remote free out rc built=1 more=true
+  while :; do
     if ! flush; then
       [ "$DEFERRED" -eq 1 ] || SEEN_UPLOAD=1
       return 0
     fi
+    if [ "$more" != true ] || [ "$built" -eq 0 ] || [ "$(seconds_left)" -le "$MIRROR_FLUSH_RESERVE_SEC" ]; then
+      return 0
+    fi
+    round=$((round + 1))
     if ! remote=$(remote_bytes) || ! free=$(drive_free); then
       log_line "[SYS] stage=archive_mirror step=capacity_probe round=$round status=failed rc=1"
       SEEN_UPLOAD=1
@@ -266,7 +280,7 @@ build_loop() {
     out=$(timeout --signal=TERM --kill-after=60 "$(step_budget)" \
       docker compose --profile archive run --rm --no-deps archive-mirror \
       /app/.venv/bin/python -m src.cli.main archive mirror build --execute --remote-bytes "$remote" \
-      --drive-free-bytes "$free" --deadline "$MIRROR_DEADLINE_UTC" "${dataset_args[@]}" \
+      --drive-free-bytes "$free" --deadline "$(build_deadline)" "${dataset_args[@]}" \
       2>>"$LOG_FILE" | tee -a "$LOG_FILE") || rc=$?
     log_line "[SYS] stage=archive_mirror step=build round=$round rc=$rc"
     if [ "$rc" -eq 124 ]; then
@@ -283,13 +297,6 @@ build_loop() {
     if ! read -r built more < <(printf '%s\n' "$out" | tail -n 1 | python3 -c \
       'import json,sys; d=json.loads(sys.stdin.read()); print(int(d["built_objects"]), str(bool(d["more"])).lower())'); then
       SEEN_UPLOAD=1
-      return 0
-    fi
-    if ! flush; then
-      [ "$DEFERRED" -eq 1 ] || SEEN_UPLOAD=1
-      return 0
-    fi
-    if [ "$more" != true ] || [ "$built" -eq 0 ]; then
       return 0
     fi
   done
@@ -322,6 +329,10 @@ if [ -z "$MIRROR_DEADLINE_UTC" ]; then
     exit 0
   fi
 elif ! minutes_of "$MIRROR_DEADLINE_UTC" >/dev/null; then
+  log_line "[SYS] stage=archive_mirror step=window status=invalid rc=1"
+  exit 1
+fi
+if ! [[ "$MIRROR_FLUSH_RESERVE_SEC" =~ ^[0-9]+$ ]]; then
   log_line "[SYS] stage=archive_mirror step=window status=invalid rc=1"
   exit 1
 fi

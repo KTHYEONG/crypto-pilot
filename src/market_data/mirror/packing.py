@@ -13,7 +13,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, cast
@@ -32,6 +32,7 @@ from src.market_data.mirror.codec import (
 from src.market_data.mirror.config import MirrorConfig
 from src.market_data.mirror.datasets import MirrorDataset
 from src.market_data.mirror.index import Sidecar, SourceRecord, sidecar_path, write_sidecar
+from src.market_data.mirror.integrity import IntegrityFailure
 from src.market_data.mirror.planning import PartitionPlan, SourceRef
 
 logger = logging.getLogger("MirrorBuild")
@@ -108,6 +109,8 @@ class PartitionOutcome:
     capacity_reason: str | None = None
     deadline_hit: bool = False
     format_drift: bool = False
+    integrity_failures: list[IntegrityFailure] = field(default_factory=list)
+    verified_keys: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,10 +132,13 @@ def _download_path(config: MirrorConfig, dataset: MirrorDataset, ref: SourceRef)
     return config.work_dir / "downloads" / dataset.name / f"{token}.zip"
 
 
-def _verified_sha256(downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path) -> str | None:
+def _verified_sha256(downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path) -> str | IntegrityFailure | None:
+    """Sha256 of the downloaded bytes when they match upstream; IntegrityFailure on a mismatch; None when no verdict."""
     md5_hex, sha_hex = file_digests(dest)
     if _MD5_HEX.fullmatch(ref.etag):
-        return sha_hex if md5_hex == ref.etag else None
+        if md5_hex == ref.etag:
+            return sha_hex
+        return IntegrityFailure(key=ref.key, etag=ref.etag, observed_sha256=sha_hex)
     checksum = dest.with_name(dest.name + ".CHECKSUM")
     try:
         if not downloader.download_object(key=f"{ref.key}.CHECKSUM", dest=checksum):
@@ -142,25 +148,27 @@ def _verified_sha256(downloader: BinanceVisionDownloader, ref: SourceRef, dest: 
         checksum.unlink(missing_ok=True)
     if not fields or not _CHECKSUM_HEX.fullmatch(fields[0]):
         return None
-    return sha_hex if sha_hex == fields[0] else None
+    if sha_hex == fields[0]:
+        return sha_hex
+    return IntegrityFailure(key=ref.key, etag=ref.etag, observed_sha256=sha_hex)
 
 
-def _fetch_one(downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path) -> str | None:
-    """Verified zip sha256, or None when the upstream object is missing or fails its integrity check."""
+def _fetch_one(downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path) -> str | IntegrityFailure | None:
+    """Verified zip sha256; IntegrityFailure when the downloaded bytes differ from upstream; None when missing or failed."""
     try:
         if dest.exists():
-            sha = _verified_sha256(downloader, ref, dest)
-            if sha is not None:
-                return sha
+            verdict = _verified_sha256(downloader, ref, dest)
+            if isinstance(verdict, str):
+                return verdict
             dest.unlink(missing_ok=True)
         if not downloader.download_object(key=ref.key, dest=dest):
             logger.warning("[DATA] upstream object not found: %s", ref.key)
             return None
-        sha = _verified_sha256(downloader, ref, dest)
-        if sha is None:
+        verdict = _verified_sha256(downloader, ref, dest)
+        if not isinstance(verdict, str):
             dest.unlink(missing_ok=True)
             logger.warning("[DATA] integrity check failed: %s", ref.key)
-        return sha
+        return verdict
     except (OSError, ValueError, http.client.HTTPException) as exc:
         dest.unlink(missing_ok=True)
         logger.warning("[DATA] download failed for %s: %s", ref.key, exc)
@@ -173,14 +181,14 @@ def _fetch_partition(
     dataset: MirrorDataset,
     refs: tuple[SourceRef, ...],
     deadline: datetime | None,
-) -> dict[str, str | None] | None:
+) -> dict[str, str | IntegrityFailure | None] | None:
     """Download every ref through a bounded pool; None when the deadline stops submission.
 
     At most one ref per worker is in flight, so nothing queued can start after the deadline.
     """
-    results: dict[str, str | None] = {}
+    results: dict[str, str | IntegrityFailure | None] = {}
     remaining = iter(refs)
-    in_flight: dict[Future[str | None], str] = {}
+    in_flight: dict[Future[str | IntegrityFailure | None], str] = {}
     expired = False
     last_beat = time.monotonic()
     with ThreadPoolExecutor(max_workers=config.download_workers) as pool:
@@ -448,16 +456,19 @@ def _verified_sources(
     config: MirrorConfig,
     dataset: MirrorDataset,
     partition: PartitionPlan,
-    fetched: dict[str, str | None],
+    fetched: dict[str, str | IntegrityFailure | None],
     outcome: PartitionOutcome,
 ) -> list[_Source]:
     sources: list[_Source] = []
     for ref in partition.sources:
-        sha = fetched[ref.key]
-        if sha is None:
+        fetch = fetched[ref.key]
+        if fetch is None:
             outcome.failed_sources += 1
+        elif isinstance(fetch, IntegrityFailure):
+            outcome.integrity_failures.append(fetch)
         else:
-            sources.append(_Source(ref=ref, path=_download_path(config, dataset, ref), sha256=sha))
+            outcome.verified_keys.append(ref.key)
+            sources.append(_Source(ref=ref, path=_download_path(config, dataset, ref), sha256=fetch))
     outcome.processed_sources = len(sources)
     return sources
 

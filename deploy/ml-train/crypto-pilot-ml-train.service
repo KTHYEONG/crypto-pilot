@@ -5,7 +5,8 @@ OnFailure=kca-alert@%n.service
 [Service]
 Type=oneshot
 Nice=10
-TimeoutStartSec=80min
+# 21:25 + 75 min ends at 22:40, the start of the run.sh quiet window; run.sh caps training at 60 min to leave room for the sync.
+TimeoutStartSec=75min
 # 75 (EX_TEMPFAIL) means deferred for memory, disk, or a busy lock; the next timer run retries.
 SuccessExitStatus=75
 ExecStart=%h/crypto-pilot/deploy/ml-train/run.sh

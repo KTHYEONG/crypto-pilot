@@ -6,12 +6,19 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from typing import Any
 
 from src.market_data.binance.vision import BinanceVisionDownloader
 from src.market_data.mirror import packing
 from src.market_data.mirror.config import MirrorConfig
 from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS, MirrorDataset
 from src.market_data.mirror.index import IndexSummary, iter_index, sidecar_path
+from src.market_data.mirror.integrity import (
+    IntegrityFailure,
+    clear_integrity_entries,
+    quarantined_entries,
+    record_integrity_failures,
+)
 from src.market_data.mirror.packing import Capacity, run_partition, utc_now
 from src.market_data.mirror.planning import (
     DatasetPlan,
@@ -40,6 +47,7 @@ class BuildReport:
     capacity_blocked: str | None
     anomalies: tuple[str, ...]
     listing_failed: tuple[str, ...]
+    quarantined_sources: int
 
 
 def _recover(config: MirrorConfig) -> None:
@@ -223,10 +231,13 @@ def build_chunk(
 
     pending_by_dataset = {name: sum(len(p.sources) for p in plan.partitions) for name, plan in plans.items()}
     pending_total = sum(pending_by_dataset.values())
-    update_status(config.status_dir, lambda data: _stamp_build(data, now, pending_by_dataset))
+    standing = quarantined_entries(config.status_dir, now=now)
+    update_status(config.status_dir, lambda data: _stamp_build(data, now, pending_by_dataset, standing))
 
     cap_bytes = config.outbox_cap_gib * packing.GIB_BYTES
     built_objects = built_sources = verbatim_sources = failed_sources = published = 0
+    integrity_failures: list[IntegrityFailure] = []
+    verified_keys: list[str] = []
     remaining = dict(pending_by_dataset)
     more = False
     capacity_blocked: str | None = None
@@ -258,6 +269,8 @@ def build_chunk(
         built_sources += outcome.built_sources
         verbatim_sources += outcome.verbatim_sources
         failed_sources += outcome.failed_sources
+        integrity_failures.extend(outcome.integrity_failures)
+        verified_keys.extend(outcome.verified_keys)
         published += outcome.published_sources
         remaining[name] -= outcome.published_sources
         processed[name] += outcome.processed_sources
@@ -272,7 +285,16 @@ def build_chunk(
             anomalies.append(f"format_drift:{name}")
             drifted.add(name)
 
-    update_status(config.status_dir, lambda data: _stamp_build(data, now, remaining))
+    record_integrity_failures(config.status_dir, integrity_failures, now=now)
+    clear_integrity_entries(config.status_dir, verified_keys)
+    quarantine = quarantined_entries(config.status_dir, now=now)
+    quarantined_failures = [failure for failure in integrity_failures if failure.key in quarantine]
+    for key in sorted({failure.key for failure in quarantined_failures}):
+        logger.warning("[DATA] upstream integrity quarantined: %s runs=%s", key, quarantine[key]["runs"])
+    quarantined_sources = len(quarantined_failures)
+    failed_sources += len(integrity_failures) - quarantined_sources
+
+    update_status(config.status_dir, lambda data: _stamp_build(data, now, remaining, quarantine))
     return BuildReport(
         built_objects=built_objects,
         built_sources=built_sources,
@@ -284,6 +306,7 @@ def build_chunk(
         capacity_blocked=capacity_blocked,
         anomalies=tuple(anomalies),
         listing_failed=planned.listing_failed,
+        quarantined_sources=quarantined_sources,
     )
 
 
@@ -294,7 +317,10 @@ def _drifted(config: MirrorConfig, prior_processed: int, prior_verbatim: int, pr
     return total_verbatim / (prior_processed + processed) > config.verbatim_max_fraction
 
 
-def _stamp_build(data: dict[str, object], now: datetime, pending: dict[str, int]) -> None:
+def _stamp_build(
+    data: dict[str, object], now: datetime, pending: dict[str, int], quarantine: dict[str, dict[str, Any]]
+) -> None:
     data.setdefault("first_build_at", now.isoformat())
     data["last_build_at"] = now.isoformat()
     data["pending_sources"] = pending
+    data["quarantined_sources"] = quarantine
