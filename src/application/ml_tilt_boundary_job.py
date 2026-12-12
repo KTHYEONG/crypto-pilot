@@ -40,7 +40,10 @@ _logger = logging.getLogger(__name__)
 
 _STAGING_DIRNAME: Final = ".staging"
 _TRAIN_INITIAL_EQUITY: Final = 100000.0
-_DAY: Final = pd.Timedelta(days=1)
+# Boundaries up to the next UTC day are due, so a run on boundary day B (00:20 UTC slot) targets B.
+_SCHEDULE_LOOKAHEAD: Final = pd.Timedelta(days=1)
+# One-day evaluation window around the boundary; training rows are bounded by purge_days, not by this window.
+_SOURCE_WINDOW_PAD: Final = pd.Timedelta(days=1)
 _HOUR: Final = pd.Timedelta(hours=1)
 _KIB: Final = 1024
 
@@ -143,7 +146,7 @@ def _normal(
 ) -> MlTiltTrainStatus:
     stored = load_model_set(models_dir, values=values)
     stored_boundaries = {m.boundary for m in stored}
-    until = now.normalize() + _DAY
+    until = now.normalize() + _SCHEDULE_LOOKAHEAD
     missing = [b for b in boundary_schedule(values, until) if b not in stored_boundaries]
     if not missing:
         return _status(None, "UP_TO_DATE", f"all scheduled boundaries up to {until.isoformat()} stored", "", 0, now)
@@ -175,14 +178,16 @@ def _fit(boundary: pd.Timestamp, values: MlTiltValues, spec: MlTiltJobSpec) -> M
     base_spec, stress_spec = strategy_execution_specs()
     request = StrategyBacktestRequest(
         source_start=spec.source_start,
-        evaluation_start=boundary - _DAY,
-        evaluation_end=boundary + _DAY,
+        evaluation_start=boundary - _SOURCE_WINDOW_PAD,
+        evaluation_end=boundary + _SOURCE_WINDOW_PAD,
         strategy=strategy,
         initial_equity=_TRAIN_INITIAL_EQUITY,
         base_spec=base_spec,
         stress_spec=stress_spec,
         report_periods=(
-            StrategyReportPeriod(label="ml_train", start=(boundary - _DAY).normalize(), end=boundary.normalize()),
+            StrategyReportPeriod(
+                label="ml_train", start=(boundary - _SOURCE_WINDOW_PAD).normalize(), end=boundary.normalize()
+            ),
         ),
     )
     source = load_strategy_source(request, settlement_audit="training_1h")
