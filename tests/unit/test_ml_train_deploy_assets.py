@@ -70,7 +70,7 @@ def test_compose_ml_train_isolated() -> None:
     sync = _compose_block("ml-history-sync")
     train = _compose_block("ml-train")
     assert "mem_limit: 1g" in sync
-    assert "mem_limit: 6g" in train
+    assert "mem_limit: 4g" in train
     for block in (sync, train):
         assert 'profiles: ["ml-train"]' in block
         assert 'restart: "no"' in block

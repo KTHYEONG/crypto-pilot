@@ -426,9 +426,9 @@ def test_source_module_size_budget() -> None:
         # Drill transport-fault scenarios share one wire-record helper set; splitting would duplicate it.
         "src/live/testnet_drill/scenarios/transport_faults.py": 710,
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
-        "src/engine/strategy_backtest.py": 822,  # ML tilt 1h-native training source mode.
+        "src/engine/strategy_backtest.py": 823,  # ML tilt 1h-native training source mode; snapshot feature import.
         # ML tilt (C1): strategy/account --ml-tilt-models and the ml-train command.
-        "src/cli/commands/backtest.py": 825,  # ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand.
+        "src/cli/commands/backtest.py": 829,  # ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit.
     }
     measured = {
         str(path): len(path.read_text(encoding="utf-8").splitlines())
