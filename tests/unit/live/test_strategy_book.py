@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from src.common.errors import DataIntegrityError
+from src.core.instrument_settlements import EMPTY_SETTLEMENT_REGISTRY
 from src.live.strategy_book import (
     LiveStrategyBook,
     build_live_strategy_book,
@@ -1040,6 +1041,7 @@ def _train_tiny_models(root: Path, model_dir: Path, values, end: pd.Timestamp) -
     rows = train_missing_boundaries(
         features, entry_marks=close.shift(freq=pd.Timedelta(hours=1)), funding_by_symbol=funding,
         hourly_close=close, until=end, out_dir=model_dir, values=values, strategy=FLOW_MOM_TOP20,
+        settlement_registry=EMPTY_SETTLEMENT_REGISTRY,
     )
     assert [r.status for r in rows] == ["trained"]
 
@@ -1234,7 +1236,7 @@ def test_live_ml_tilt_manifest_definition_survives_appended_models(tmp_path: Pat
     _, end = _write_panel(tmp_path, _ML_SYMBOLS, days=_ML_DAYS)
     base_values = _tiny_ml_values(_ML_ANCHOR)
     span_days = int((end - base_values.schedule_anchor).days)
-    values = dataclasses.replace(base_values, retrain_days=max(1, (span_days - 3) // 2))
+    values = dataclasses.replace(base_values, retrain_days=max(1, (span_days - 3) // 2), feature_breadth=len(_ML_CENSUS))
     monkeypatch.setattr(strategy_book, "ml_tilt_values", lambda: values)
     full = tmp_path / "ml_tilt"
     panels, available, close, daily_close, daily_qv = _research_inputs(tmp_path, end)
@@ -1247,6 +1249,7 @@ def test_live_ml_tilt_manifest_definition_survives_appended_models(tmp_path: Pat
     train_missing_boundaries(
         features, entry_marks=close.shift(freq=pd.Timedelta(hours=1)), funding_by_symbol=funding,
         hourly_close=close, until=end, out_dir=full, values=values, strategy=FLOW_MOM_TOP20,
+        settlement_registry=EMPTY_SETTLEMENT_REGISTRY,
     )
     files = sorted(full.glob("*.json"))
     assert len(files) >= 2

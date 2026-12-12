@@ -616,13 +616,14 @@ def run_ml_train_command(args: argparse.Namespace) -> None:
     """
     refuse_example_store("backtest ml-train")
     from src.common.errors import DataIntegrityError
+    from src.core.instrument_settlements import settlement_registry_for_root
     from src.engine.backtest_evidence import StrategyReportPeriod
     from src.engine.strategy_backtest import (
         StrategyBacktestRequest,
         build_ml_tilt_features,
         load_strategy_source,
     )
-    from src.strategy.ml_tilt import train_missing_boundaries
+    from src.strategy.ml_tilt import next_boundary, train_missing_boundaries
 
     values = ml_tilt_values()
     if values is None:
@@ -639,7 +640,7 @@ def run_ml_train_command(args: argparse.Namespace) -> None:
             report_periods=(StrategyReportPeriod(label="ml_train", start=(until - day).normalize(), end=until.normalize()),),
             data_root=Path(args.data_root) if getattr(args, "data_root", None) else None,
         )
-        source = load_strategy_source(request)
+        source = load_strategy_source(request, settlement_audit="training_1h")
         features = build_ml_tilt_features(source, strategy, base_spec, values)
         rows = train_missing_boundaries(
             features,
@@ -650,11 +651,13 @@ def run_ml_train_command(args: argparse.Namespace) -> None:
             out_dir=args.out,
             values=values,
             strategy=strategy,
+            settlement_registry=settlement_registry_for_root(source.root),
         )
     except (DataIntegrityError, ValueError, OSError) as exc:
         raise SystemExit(f"ml-train failed: {exc}") from exc
     for row in rows:
         print(f"{row.boundary.isoformat()} {row.sha256} {row.n_rows} {row.status}")  # noqa: T201 -- one line per boundary
+    print(f"{next_boundary(values, until).isoformat()} - 0 beyond_until")  # noqa: T201 -- visible --until trap
 
 
 def run_exposure_scan_command(args: argparse.Namespace) -> None:

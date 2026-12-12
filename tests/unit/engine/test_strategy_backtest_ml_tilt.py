@@ -11,6 +11,7 @@ import pytest
 
 import src.engine.strategy_backtest as run_mod
 from src.common.errors import DataIntegrityError
+from src.core.instrument_settlements import EMPTY_SETTLEMENT_REGISTRY
 from src.strategy.ml_tilt import train_missing_boundaries
 from src.strategy.release import strategy_signal_digest
 from src.strategy.targets import FLOW_MOM_TOP20, FLOW_MOM_TOP20_ACCOUNT_UNIT, FLOW_MOM_TOP20_GROWTH
@@ -44,6 +45,7 @@ def _train(directory: Path) -> None:
         out_dir=directory,
         values=vals,
         strategy=req.strategy,
+        settlement_registry=EMPTY_SETTLEMENT_REGISTRY,
     )
 
 
@@ -147,8 +149,49 @@ def test_ml_needs_no_model_after_last_scored_decision(monkeypatch: pytest.Monkey
         out_dir=tmp_path,
         values=vals,
         strategy=req.strategy,
+        settlement_registry=EMPTY_SETTLEMENT_REGISTRY,
     )
     assert [r.boundary for r in rows] == [vals.schedule_anchor]
     tilted, context = run_mod.build_request_targets(request(ml_tilt_model_dir=tmp_path), source=src)
     assert context.ml_tilt_digest is not None
     assert len(tilted.target_weights) > 0
+
+
+def test_training_mode_skips_3m_audit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.core.resources import resolve_mhs_memory_budget
+    from tests.unit.engine.test_strategy_backtest_run import _install_audit_panel, _request, _write_audit_3m
+
+    _install_audit_panel(monkeypatch, ("AAA",))
+    request = _request(data_root=tmp_path / "ohlcv")
+    budget = resolve_mhs_memory_budget(None)
+    assert run_mod._load_strategy_source(request, budget, None, settlement_audit="training_1h")[4] == ("AAA",)
+    _write_audit_3m(tmp_path / "ohlcv", "AAA", request.evaluation_end - pd.Timedelta(days=1))
+    with pytest.raises(DataIntegrityError, match=r"settlement registry incomplete.*AAA"):
+        run_mod._load_strategy_source(request, budget, None, settlement_audit="execution_3m")
+
+
+def test_training_mode_same_source_when_audit_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.core.resources import resolve_mhs_memory_budget
+    from tests.unit.engine.test_strategy_backtest_run import _install_audit_panel, _request, _write_audit_3m
+
+    _install_audit_panel(monkeypatch, ("AAA",))
+    request = _request(data_root=tmp_path / "ohlcv")
+    _write_audit_3m(tmp_path / "ohlcv", "AAA", request.evaluation_end - pd.Timedelta(minutes=3))
+    budget = resolve_mhs_memory_budget(None)
+    training = run_mod._load_strategy_source(request, budget, None, settlement_audit="training_1h")
+    execution = run_mod._load_strategy_source(request, budget, None)
+    pd.testing.assert_frame_equal(training[0], execution[0])
+    pd.testing.assert_frame_equal(training[1], execution[1])
+    assert training[4] == execution[4]
+    assert run_mod._strategy_source_fingerprint(request, training[-1]) == run_mod._strategy_source_fingerprint(request, execution[-1])
+
+
+def test_unknown_settlement_audit_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.core.resources import resolve_mhs_memory_budget
+    from tests.unit.engine.test_strategy_backtest_run import _install_audit_panel, _request
+
+    _install_audit_panel(monkeypatch, ("AAA",))
+    request = _request(data_root=tmp_path / "ohlcv")
+    with pytest.raises(ValueError, match="settlement_audit"):
+        run_mod._load_strategy_source(request, resolve_mhs_memory_budget(None), None, settlement_audit="none")  # type: ignore[arg-type]
+

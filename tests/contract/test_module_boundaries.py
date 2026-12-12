@@ -103,7 +103,7 @@ def test_file_size_budget() -> None:
         "tests/unit/live/test_executor.py": 195208,
         "tests/unit/live/test_data_refresh.py": 69181,
         "tests/lab/mhs/test_process_backtest.py": 140056,
-        "tests/unit/live/test_strategy_book.py": 61527,  # ML tilt live book: warm-up, digest and boundary cases.
+        "tests/unit/live/test_strategy_book.py": 61740,  # ML tilt live book: warm-up, digest and boundary cases; ML tilt 1h-native settlement registry argument.
     }
     measured = {
         str(path): path.stat().st_size
@@ -425,9 +425,9 @@ def test_source_module_size_budget() -> None:
         # Drill transport-fault scenarios share one wire-record helper set; splitting would duplicate it.
         "src/live/testnet_drill/scenarios/transport_faults.py": 710,
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
-        "src/engine/strategy_backtest.py": 812,
+        "src/engine/strategy_backtest.py": 822,  # ML tilt 1h-native training source mode.
         # ML tilt (C1): strategy/account --ml-tilt-models and the ml-train command.
-        "src/cli/commands/backtest.py": 812,
+        "src/cli/commands/backtest.py": 815,  # ml-train 1h-native source and beyond_until line.
     }
     measured = {
         str(path): len(path.read_text(encoding="utf-8").splitlines())

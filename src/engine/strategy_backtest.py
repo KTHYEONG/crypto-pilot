@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, get_args
 
 import numpy as np
 import pandas as pd
@@ -181,13 +181,18 @@ def _strategy_source_fingerprint(request: StrategyBacktestRequest, root: str) ->
     )
 
 
-def load_strategy_source(request: StrategyBacktestRequest) -> LoadedStrategySource:
+SettlementAudit = Literal["execution_3m", "training_1h"]
+
+
+def load_strategy_source(
+    request: StrategyBacktestRequest, *, settlement_audit: SettlementAudit = "execution_3m",
+) -> LoadedStrategySource:
     """Read the complete historical 1h census and derive daily and funding planes."""
     budget = resolve_mhs_memory_budget(request.memory_budget)
     initial_swap_bytes = _current_tree_swap_bytes()
     _admit_source_stage(budget, initial_swap_bytes)
     daily_close, daily_quote_volume, hourly_panels, hourly_available_at, census, funding_by_symbol, funding_failures, root = _load_strategy_source(
-        request, budget, initial_swap_bytes
+        request, budget, initial_swap_bytes, settlement_audit=settlement_audit,
     )
     fingerprint = _strategy_source_fingerprint(request, root)
     return LoadedStrategySource(
@@ -481,8 +486,12 @@ def _load_strategy_source(
     request: StrategyBacktestRequest,
     budget: MhsMemoryBudget,
     initial_swap_bytes: int | None,
+    *,
+    settlement_audit: SettlementAudit = "execution_3m",
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, pd.DataFrame], pd.DataFrame, tuple[str, ...], dict[str, pd.Series], dict[str, str], str]:
     """Read the complete historical 1h census and derive daily and funding planes."""
+    if settlement_audit not in get_args(SettlementAudit):
+        raise ValueError(f"unknown settlement_audit: {settlement_audit!r}")
     root = str(request.data_root) if request.data_root is not None else str(FUTURES_DATA_DIR / "ohlcv")
 
     def _admit_panel(estimated_bytes: int) -> None:
@@ -499,11 +508,12 @@ def _load_strategy_source(
     close_1h = panel["close"]
     quote_1h = panel["quote_vol"]
     census = tuple(close_1h.columns)
-    assert_settlement_registry_complete(
-        Path(root), census,
-        audit_end=request.evaluation_end,
-        registry=settlement_registry_for_root(root),
-    )
+    if settlement_audit == "execution_3m":
+        assert_settlement_registry_complete(
+            Path(root), census,
+            audit_end=request.evaluation_end,
+            registry=settlement_registry_for_root(root),
+        )
     daily_close = close_1h.resample("1D").last().astype("float64")
     daily_quote_volume = quote_1h.resample("1D").sum(min_count=1).astype("float64")
     grid_1h = close_1h.index

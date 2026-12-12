@@ -97,7 +97,7 @@ def _evidence(coverage: float = 1.0) -> object:
 def _install_source(monkeypatch: pytest.MonkeyPatch, seen: dict) -> None:
     daily_close, daily_qv = _daily()
 
-    def _fake_source(request: StrategyBacktestRequest, budget: object, swap: object) -> tuple:
+    def _fake_source(request: StrategyBacktestRequest, budget: object, swap: object, **_k: object) -> tuple:
         seen["request"] = request
         idx = pd.date_range("2021-01-01", periods=48, freq="h", tz="UTC")
         panels = {
@@ -370,7 +370,7 @@ def test_empty_selection_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     daily_close, _ = _daily()
     dead_qv = daily_close * 0.0
 
-    def _fake_source(request: StrategyBacktestRequest, budget: object, swap: object) -> tuple:
+    def _fake_source(request: StrategyBacktestRequest, budget: object, swap: object, **_k: object) -> tuple:
         idx = pd.date_range("2021-01-01", periods=48, freq="h", tz="UTC")
         panels = {
             key: pd.DataFrame(100.0, index=idx, columns=list(_SYMBOLS), dtype="float64")
@@ -411,7 +411,7 @@ def _gap_source(monkeypatch: pytest.MonkeyPatch, captured: dict) -> None:
     real_roster = run_mod.build_pit_roster
     real_build = run_mod.build_strategy_targets
 
-    def _fake_source(request: StrategyBacktestRequest, budget: object, swap: object) -> tuple:
+    def _fake_source(request: StrategyBacktestRequest, budget: object, swap: object, **_k: object) -> tuple:
         idx = pd.date_range("2021-01-01", periods=100 * 24, freq="h", tz="UTC")
         panels = {
             key: pd.DataFrame(100.0, index=idx, columns=list(_GAP_SYMBOLS), dtype="float64")

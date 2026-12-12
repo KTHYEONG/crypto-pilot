@@ -12,6 +12,7 @@ import pandas as pd
 import pytest
 
 from src.common.errors import DataIntegrityError
+from src.core.instrument_settlements import EMPTY_SETTLEMENT_REGISTRY
 from src.strategy.books import clip_names_preserving_gross, rank_weight_book
 from src.strategy.ml_tilt import (
     MEMBER_RANK_PREFIX,
@@ -23,6 +24,7 @@ from src.strategy.ml_tilt import (
     ml_scores,
     save_model,
     train_boundary_model,
+    train_missing_boundaries,
 )
 from src.strategy.store import EXAMPLE_STORE_ROOT, MlTiltValues, ml_tilt_values
 from src.strategy.targets import FLOW_MOM_TOP20
@@ -561,3 +563,85 @@ def test_next_boundary_and_label_data_end() -> None:
     assert next_boundary(values, anchor + pd.Timedelta(days=90)) == anchor + pd.Timedelta(days=91)
     boundary = pd.Timestamp("2026-12-25", tz="UTC")
     assert label_data_end(values, boundary, entry_hour_utc=0) == pd.Timestamp("2026-12-24", tz="UTC")
+
+
+def _train_kwargs(panels: dict[str, pd.DataFrame], values: MlTiltValues, out_dir: Path, until: pd.Timestamp) -> dict:
+    return {
+        "entry_marks": panels["close"].shift(freq=pd.Timedelta(hours=1)),
+        "funding_by_symbol": _funding(),
+        "hourly_close": panels["close"],
+        "until": until,
+        "out_dir": out_dir,
+        "values": values,
+        "strategy": FLOW_MOM_TOP20,
+        "settlement_registry": EMPTY_SETTLEMENT_REGISTRY,
+    }
+
+
+def test_train_missing_refuses_unrecorded_relevant_end(tmp_path: Path) -> None:
+    values = _values(
+        schedule_anchor=pd.Timestamp("2021-03-31", tz="UTC"),
+        retrain_days=5,
+        min_train_rows=20,
+        n_trees=5,
+        feature_breadth=len(_SYMBOLS),
+        vol_floor_quantile=0.0,
+    )
+    panels = _panels()
+    features = _features(panels, values)
+    ended = {**panels, "close": panels["close"].copy()}
+    ended["close"].loc[ended["close"].index > pd.Timestamp("2021-03-20", tz="UTC"), "S00"] = float("nan")
+    out = tmp_path / "models"
+    with pytest.raises(DataIntegrityError, match="S00"):
+        train_missing_boundaries(features, **_train_kwargs(ended, values, out, pd.Timestamp("2021-04-01", tz="UTC")))
+    assert not list(out.glob("*.json"))
+
+
+def test_train_missing_rejects_non_extension(tmp_path: Path) -> None:
+    values = _values(
+        schedule_anchor=pd.Timestamp("2021-03-31", tz="UTC"),
+        retrain_days=3,
+        min_train_rows=20,
+        n_trees=5,
+        feature_breadth=len(_SYMBOLS),
+        vol_floor_quantile=0.0,
+    )
+    panels = _panels()
+    features = _features(panels, values)
+    out = tmp_path / "models"
+    train_missing_boundaries(features, **_train_kwargs(panels, values, out, pd.Timestamp("2021-03-31", tz="UTC")))
+    (first,) = sorted(out.glob("*.json"))
+    raw = json.loads(first.read_text(encoding="utf-8"))
+    raw["n_rows"] += 1
+    first.write_text(json.dumps(raw), encoding="utf-8")
+    before = sorted(p.name for p in out.iterdir())
+    with pytest.raises(DataIntegrityError, match="n_rows"):
+        train_missing_boundaries(features, **_train_kwargs(panels, values, out, pd.Timestamp("2021-04-03", tz="UTC")))
+    assert sorted(p.name for p in out.iterdir()) == before
+
+
+def test_train_missing_logs_irrelevant_unrecorded_end(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    values = _values(
+        schedule_anchor=pd.Timestamp("2021-03-31", tz="UTC"),
+        retrain_days=5,
+        min_train_rows=10,
+        n_trees=5,
+        feature_breadth=len(_SYMBOLS),
+        vol_floor_quantile=0.0,
+    )
+    panels = _panels()
+    features = _features(panels, values)
+    ended = {**panels, "close": panels["close"].copy()}
+    ended["close"].loc[ended["close"].index > pd.Timestamp("2021-03-20", tz="UTC"), "S00"] = float("nan")
+    decisions = features.index.get_level_values("decision")
+    inside_lookback = (features.index.get_level_values("symbol") == "S00") & (
+        decisions >= pd.Timestamp("2021-02-18", tz="UTC")
+    )
+    features = features.loc[~(inside_lookback & (decisions < pd.Timestamp("2021-03-30", tz="UTC")))]
+    out = tmp_path / "models"
+    with caplog.at_level("INFO", logger="src.strategy.ml_tilt"):
+        rows = train_missing_boundaries(
+            features, **_train_kwargs(ended, values, out, pd.Timestamp("2021-03-31", tz="UTC"))
+        )
+    assert [r.status for r in rows] == ["trained"]
+    assert any("[DATA] stage=ml_train" in r.getMessage() and "S00" in r.getMessage() for r in caplog.records)

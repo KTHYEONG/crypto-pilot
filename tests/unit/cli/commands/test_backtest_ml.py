@@ -69,7 +69,7 @@ def test_ml_train_refuses_example_store(tmp_path: Path, monkeypatch: pytest.Monk
 
 @pytest.fixture
 def train_source(monkeypatch: pytest.MonkeyPatch, ml_values: None) -> None:
-    monkeypatch.setattr(run_mod, "load_strategy_source", lambda req: synthetic_source(request(strategy=FLOW_MOM_TOP20_ACCOUNT_UNIT)))
+    monkeypatch.setattr(run_mod, "load_strategy_source", lambda req, **k: synthetic_source(request(strategy=FLOW_MOM_TOP20_ACCOUNT_UNIT)))
     monkeypatch.setattr(backtest_mod, "refuse_example_store", lambda action: None)
 
 
@@ -134,6 +134,18 @@ def test_ml_train_skips_boundaries_past_observed_data(tmp_path: Path, capsys: py
     assert trained
     assert waiting
     assert len(list(out.glob("*.json"))) == len(trained)
+
+
+def test_ml_train_prints_beyond_until(tmp_path: Path, capsys: pytest.CaptureFixture, train_source: None) -> None:
+    """A run ending one day before a scheduled boundary names that boundary as beyond_until."""
+    values = ml_test_values()
+    boundary = values.schedule_anchor + pd.Timedelta(days=values.retrain_days)
+    until = boundary - pd.Timedelta(days=1)
+    backtest_mod.run_ml_train_command(
+        _parse(["backtest", "ml-train", "--until", until.strftime("%Y-%m-%d"), "--out", str(tmp_path / "models")]),
+    )
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert last == f"{boundary.isoformat()} - 0 beyond_until"
 
 
 def test_cli_ml_digest_change_during_run_aborts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ml_values: None) -> None:
