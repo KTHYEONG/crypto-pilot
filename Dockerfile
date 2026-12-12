@@ -12,8 +12,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_CACHE_DIR=/root/.cache/uv \
     UV_NO_SYNC=1
 
-ARG GIT_SHA=""
-ENV GIT_SHA=${GIT_SHA}
 # UV_NO_SYNC: 빌드시 --no-dev --frozen 으로 굳힌 venv를 uv run 이 컨테이너 런타임에
 # 다시 동기화(=dev 의존성까지 재설치)하지 않도록 막는다. 실측(VPS): 이 변수 없이
 # 컨테이너 기동 시마다 mypy/ruff 등 17개 dev 패키지를 네트워크로 재설치했다.
@@ -28,6 +26,9 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked uv sync --frozen --no-dev --no-install-project \
     && /app/.venv/bin/python -c "import lightgbm"
 
+# 커밋마다 바뀌는 값은 의존성 레이어 뒤에 둔다: 앞에 두면 매 배포마다 ~490MB 의존성·apt 레이어가 다시 만들어진다.
+ARG GIT_SHA=""
+ENV GIT_SHA=${GIT_SHA}
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked uv sync --frozen --no-dev
 

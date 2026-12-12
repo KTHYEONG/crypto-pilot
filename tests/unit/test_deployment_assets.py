@@ -1228,3 +1228,13 @@ def test_deploy_workflow_installs_window_file_and_gates_only_when_reader_present
     idle = workflow.index("python3 -m src.application.ops.daemon_idle_gate")
     # The shared gate precedes the own idle gate: a long wait must be followed by a fresh daemon-cycle check.
     assert workflow.index(gate) < idle < workflow.index("STAGE=stage_upload")
+
+
+def test_dockerfile_commit_arg_follows_dependency_layer() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    deps = dockerfile.index("uv sync --frozen --no-dev --no-install-project")
+    apt = dockerfile.index("apt-get install")
+
+    # A per-commit build arg before these layers rebuilds ~490 MB of dependencies on every deploy.
+    assert apt < deps < dockerfile.index('ARG GIT_SHA=""') < dockerfile.index("COPY . .")
