@@ -24,8 +24,8 @@ from src.strategy.ml_tilt import (
     ml_scores,
     save_model,
     train_boundary_model,
-    train_missing_boundaries,
 )
+from src.strategy.ml_tilt_training import train_missing_boundaries
 from src.strategy.store import EXAMPLE_STORE_ROOT, MlTiltValues, ml_tilt_values
 from src.strategy.targets import FLOW_MOM_TOP20
 
@@ -639,9 +639,47 @@ def test_train_missing_logs_irrelevant_unrecorded_end(tmp_path: Path, caplog: py
     )
     features = features.loc[~(inside_lookback & (decisions < pd.Timestamp("2021-03-30", tz="UTC")))]
     out = tmp_path / "models"
-    with caplog.at_level("INFO", logger="src.strategy.ml_tilt"):
+    with caplog.at_level("INFO", logger="src.strategy.ml_tilt_training"):
         rows = train_missing_boundaries(
             features, **_train_kwargs(ended, values, out, pd.Timestamp("2021-03-31", tz="UTC"))
         )
     assert [r.status for r in rows] == ["trained"]
     assert any("[DATA] stage=ml_train" in r.getMessage() and "S00" in r.getMessage() for r in caplog.records)
+
+
+_RELEASED_ML_TILT_SOURCE_SHA256 = "fea1906ab9ad29f3761c6f58f4827a7db8146ee28a9c60172c9af1b43b725823"
+
+
+def test_ml_tilt_source_matches_released_digest() -> None:
+    import inspect
+
+    import src.strategy.ml_tilt as module
+
+    actual = hashlib.sha256(Path(inspect.getfile(module)).read_bytes()).hexdigest()
+    assert actual == _RELEASED_ML_TILT_SOURCE_SHA256, (
+        "ml_tilt.py bytes feed ml_tilt_signal_digest; editing it halts running ML books on a run-manifest "
+        "mismatch. Put training-only code in ml_tilt_training.py, or ship a release amendment."
+    )
+
+
+def test_released_trainer_matches_gated_trainer_on_clean_source(tmp_path: Path) -> None:
+    import src.strategy.ml_tilt as released
+
+    values = _values(
+        schedule_anchor=pd.Timestamp("2021-03-31", tz="UTC"),
+        retrain_days=5,
+        min_train_rows=20,
+        n_trees=5,
+        feature_breadth=len(_SYMBOLS),
+        vol_floor_quantile=0.0,
+    )
+    panels = _panels()
+    features = _features(panels, values)
+    until = pd.Timestamp("2021-04-06", tz="UTC")
+    gated = train_missing_boundaries(features, **_train_kwargs(panels, values, tmp_path / "gated", until))
+    kwargs = _train_kwargs(panels, values, tmp_path / "released", until)
+    del kwargs["settlement_registry"]
+    legacy = released.train_missing_boundaries(features, **kwargs)
+    assert [r.status for r in gated] == [r.status for r in legacy]
+    assert "trained" in {r.status for r in gated}
+    assert [(r.boundary, r.sha256) for r in gated] == [(r.boundary, r.sha256) for r in legacy]

@@ -1028,7 +1028,8 @@ def _research_inputs(root: Path, end: pd.Timestamp):
 
 
 def _train_tiny_models(root: Path, model_dir: Path, values, end: pd.Timestamp) -> None:
-    from src.strategy.ml_tilt import member_rank_features, train_missing_boundaries
+    from src.strategy.ml_tilt import member_rank_features
+    from src.strategy.ml_tilt_training import train_missing_boundaries
     from src.strategy.targets import FLOW_MOM_TOP20
 
     panels, available, close, daily_close, daily_qv = _research_inputs(root, end)
@@ -1230,7 +1231,8 @@ def test_live_ml_tilt_manifest_definition_survives_appended_models(tmp_path: Pat
 
     import dataclasses
 
-    from src.strategy.ml_tilt import member_rank_features, train_missing_boundaries
+    from src.strategy.ml_tilt import member_rank_features
+    from src.strategy.ml_tilt_training import train_missing_boundaries
     from src.strategy.targets import FLOW_MOM_TOP20
 
     _, end = _write_panel(tmp_path, _ML_SYMBOLS, days=_ML_DAYS)

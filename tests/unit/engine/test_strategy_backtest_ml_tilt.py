@@ -12,7 +12,7 @@ import pytest
 import src.engine.strategy_backtest as run_mod
 from src.common.errors import DataIntegrityError
 from src.core.instrument_settlements import EMPTY_SETTLEMENT_REGISTRY
-from src.strategy.ml_tilt import train_missing_boundaries
+from src.strategy.ml_tilt_training import train_missing_boundaries
 from src.strategy.release import strategy_signal_digest
 from src.strategy.targets import FLOW_MOM_TOP20, FLOW_MOM_TOP20_ACCOUNT_UNIT, FLOW_MOM_TOP20_GROWTH
 from tests.fixtures.ml_tilt_source import EVAL_START, EVAL_END, request, synthetic_source, ml_test_values

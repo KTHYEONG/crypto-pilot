@@ -29,10 +29,10 @@ from src.strategy.ml_tilt import (
     label_data_end,
     load_model_set,
     save_model,
-    train_gated_boundary_model,
 )
 from src.strategy.ml_tilt_gates import assert_boundary_extension
 from src.strategy.ml_tilt_status import MlTiltTrainState, MlTiltTrainStatus, write_ml_tilt_train_status
+from src.strategy.ml_tilt_training import train_gated_boundary_model
 from src.strategy.store import MlTiltValues, ml_tilt_values
 from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT
 

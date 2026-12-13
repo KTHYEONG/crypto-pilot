@@ -103,7 +103,7 @@ def test_file_size_budget() -> None:
         "tests/unit/live/test_executor.py": 195208,
         "tests/unit/live/test_data_refresh.py": 69181,
         "tests/lab/mhs/test_process_backtest.py": 140056,
-        "tests/unit/live/test_strategy_book.py": 61740,  # ML tilt live book: warm-up, digest and boundary cases; ML tilt 1h-native settlement registry argument.
+        "tests/unit/live/test_strategy_book.py": 61830,  # ML tilt live book: warm-up, digest and boundary cases; ML tilt 1h-native settlement registry argument; trainer import from ml_tilt_training.
     }
     measured = {
         str(path): path.stat().st_size
@@ -428,7 +428,7 @@ def test_source_module_size_budget() -> None:
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
         "src/engine/strategy_backtest.py": 823,  # ML tilt 1h-native training source mode; snapshot feature import.
         # ML tilt (C1): strategy/account --ml-tilt-models and the ml-train command.
-        "src/cli/commands/backtest.py": 829,  # ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit.
+        "src/cli/commands/backtest.py": 830,  # ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit; trainer import outside release-digested ml_tilt.py.
     }
     measured = {
         str(path): len(path.read_text(encoding="utf-8").splitlines())

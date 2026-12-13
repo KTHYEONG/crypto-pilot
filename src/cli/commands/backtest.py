@@ -633,7 +633,8 @@ def run_ml_train_command(args: argparse.Namespace) -> None:
         build_ml_tilt_features,
         load_strategy_source,
     )
-    from src.strategy.ml_tilt import next_boundary, train_missing_boundaries
+    from src.strategy.ml_tilt import next_boundary
+    from src.strategy.ml_tilt_training import train_missing_boundaries
 
     values = ml_tilt_values()
     if values is None:
