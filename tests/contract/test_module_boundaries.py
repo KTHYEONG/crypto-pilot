@@ -385,7 +385,7 @@ def test_source_module_size_budget() -> None:
         # Cycle phases stay co-located to preserve runtime module-global test seams;
         # explicit phase contracts add lines while reducing orchestration complexity.
         # spec 17: venue snapshot passthrough, disabled-collection audit, genesis alert.
-        "src/live/runner.py": 2139,  # ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold).
+        "src/live/runner.py": 2149,  # ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
         "src/live/scheduler.py": 1129,  # IP-ban aware retry backoff; pre-release kline prefetch slots.
         "src/live/alerting.py": 707,  # ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).

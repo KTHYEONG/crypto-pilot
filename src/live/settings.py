@@ -118,7 +118,6 @@ class LiveSettings(BaseSettings):
     max_signal_staleness_hours: float = 26.0
     max_weights_staleness_hours: float = 96.0
     daemon_catchup_buffer_minutes: float = 0.25
-    daemon_max_attempts_per_day: int = 5
     heartbeat_path: str | None = None
     maker_fee_bps: float = ExecutionSpec().maker_fee_bps
     taker_fee_bps: float = ExecutionSpec().taker_fee_bps
@@ -267,13 +266,6 @@ class LiveSettings(BaseSettings):
     weights_path: str | None = None
     journal_recovery_lookback_hours: float = 72.0
     execution_shutdown_cleanup_budget_s: float = 20.0
-
-    @field_validator("daemon_max_attempts_per_day")
-    @classmethod
-    def _positive_daemon_attempt_cap(cls, value: int) -> int:
-        if value < 1:
-            raise ValueError("daemon_max_attempts_per_day must be at least 1")
-        return value
 
     @field_validator("venue_force_close_lookback_hours")
     @classmethod

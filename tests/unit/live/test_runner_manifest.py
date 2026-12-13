@@ -128,3 +128,41 @@ def test_manifest_legacy_without_ml_key_ok_when_off(tmp_path: Path, monkeypatch:
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
 
     runner_mod._assert_run_manifest_compatible(settings)
+
+
+def test_check_is_read_only_and_returns_appended_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.live.runner as runner_mod
+    import src.live.strategy_book as strategy_book
+
+    a = [["2026-09-25", "sha-a"]]
+    settings, path = _seed_ml_run(tmp_path, monkeypatch, "flow_mom_ml_check_20261108", _ml_manifest("def-1", a))
+    grown = _ml_manifest("def-1", [*a, ["2026-12-25", "sha-b"]])
+    monkeypatch.setattr(strategy_book, "live_ml_tilt_manifest", lambda _dir: grown)
+    before = path.read_bytes()
+
+    updated = runner_mod.check_run_manifest_compatible(settings)
+
+    assert updated is not None
+    assert updated["ml_tilt_digest"] == grown["ml_tilt_digest"]
+    assert updated["ml_tilt_models"] == grown["ml_tilt_models"]
+    assert path.read_bytes() == before
+
+
+def test_check_rejects_digest_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.live.runner as runner_mod
+    import src.live.strategy_book as strategy_book
+
+    a = [["2026-09-25", "sha-a"]]
+    settings, _ = _seed_ml_run(tmp_path, monkeypatch, "flow_mom_ml_check_reject_20261108", _ml_manifest("def-1", a))
+    monkeypatch.setattr(strategy_book, "live_ml_tilt_manifest", lambda _dir: _ml_manifest("def-2", a))
+
+    with pytest.raises(DataIntegrityError, match=r"run manifest mismatch key=ml_tilt_digest"):
+        runner_mod.check_run_manifest_compatible(settings)
+
+
+def test_check_none_without_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.live.runner as runner_mod
+
+    settings, _, _, _ = _seed_run_cycle_artifact(tmp_path, monkeypatch, "flow_mom_check_absent_20261108")
+
+    assert runner_mod.check_run_manifest_compatible(settings) is None

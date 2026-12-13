@@ -1,7 +1,7 @@
 # user 1001:1001 = host ubuntu, the owner of the data tree after the ownership migration.
 services:
   mhs-live:
-    image: ghcr.io/kthyeong/crypto-pilot-live:latest
+    image: ${CRYPTO_LIVE_IMAGE:-ghcr.io/kthyeong/crypto-pilot-live:latest}
     user: "1001:1001"
     container_name: mhs-live-daemon
     restart: unless-stopped

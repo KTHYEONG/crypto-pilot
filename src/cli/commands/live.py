@@ -505,6 +505,30 @@ def _run_orderbook_capture(args: argparse.Namespace) -> None:
     logging.getLogger("LiveCli").info("[EVAL] orderbook_capture snapshots=%d", len(snaps))
 
 
+def _run_manifest_check(args: argparse.Namespace) -> None:  # noqa: ARG001
+    import json
+    import sys
+
+    from src.common.errors import DataIntegrityError
+    from src.live.runner import check_run_manifest_compatible
+    from src.live.settings import LiveSettings
+
+    settings = LiveSettings()
+    run_id = settings.record_run_id or "-"
+    root = settings.run_root()
+    path = root / "run_manifest.json" if root is not None else None
+    try:
+        updated = check_run_manifest_compatible(settings)
+    except DataIntegrityError as exc:
+        sys.stderr.write(f"manifest-check FAIL {exc}\n")
+        raise SystemExit(1) from exc
+    updates: list[str] = []
+    if updated is not None and path is not None:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        updates = sorted(key for key in updated if updated[key] != stored.get(key))
+    sys.stdout.write(f"manifest-check ok run_id={run_id} updates={','.join(updates) or '-'}\n")
+
+
 def add_live_commands(live_parser: argparse.ArgumentParser) -> None:
     """``live`` 커맨드 그룹에 shadow-cycle/daemon 서브커맨드를 등록한다."""
 
@@ -644,3 +668,8 @@ def add_live_commands(live_parser: argparse.ArgumentParser) -> None:
     liveness.add_argument("--container-started-at", type=str, default=None)
     liveness.add_argument("--state-path", type=str, default=None)
     liveness.set_defaults(handler=_run_liveness_check)
+
+    manifest_check = subparsers.add_parser(
+        "manifest-check", help="Read-only run-manifest compatibility check for the deploy preflight"
+    )
+    manifest_check.set_defaults(handler=_run_manifest_check)

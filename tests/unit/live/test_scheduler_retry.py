@@ -23,9 +23,11 @@ def _run_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
-    attempts_cap: int = 5,
+    iterations: int = 5,
     post_cycle: bool = False,
     shutdown_on_wait: bool = False,
+    now: pd.Timestamp = READY,
+    state_path: Path | None = None,
 ) -> tuple[list[float], list[tuple[str, str]], dict[str, Any], int]:
     monkeypatch.setattr(scheduler, "_strategy_params_present", lambda _: True, raising=False)
     monkeypatch.setattr(scheduler, "prune_old_audit_logs", lambda *_: 0)
@@ -55,17 +57,17 @@ def _run_failure(
         calls.append(1)
         raise RuntimeError("halt")
 
-    settings = LiveSettings(daemon_max_attempts_per_day=attempts_cap, alert_halt_streak=100)
+    settings = LiveSettings(alert_halt_streak=100)
     artifact = tmp_path / "weights.parquet"
     artifact.touch()
-    state_path = tmp_path / "state.json"
+    state_path = state_path or tmp_path / "state.json"
     scheduler.run_daemon(
         settings,
         artifact,
         state_path,
         sleep_fn=sleep,
-        now_fn=lambda: READY,
-        max_iterations=attempts_cap,
+        now_fn=lambda: now,
+        max_iterations=iterations,
         shutdown=shutdown if shutdown_on_wait else None,
         refresh_fn=lambda *_a, **_k: None,
         signal_step_fn=(lambda _target: None) if post_cycle else fail_signal,
@@ -75,30 +77,106 @@ def _run_failure(
     return waits, alerts, json.loads(state_path.read_text(encoding="utf-8")), len(calls)
 
 
-@pytest.mark.parametrize("cap", [5, 7])
-def test_signal_halt_obeys_configured_cap_and_backoff(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cap: int
-) -> None:
-    waits, alerts, state, attempts = _run_failure(monkeypatch, tmp_path, attempts_cap=cap)
-
-    assert [event for event, _ in alerts].count("day_skipped") == 1
-    assert attempts == cap
-    assert waits == [300.0] * sum((min(300 * 2 ** i, 2400) // 300) for i in range(cap - 1))
-    assert state["pending_decision_time"] is None
-    assert state["attempts"] == 0
-    assert pd.Timestamp(state["last_processed_decision_time"]) == TARGET
-
-
-def test_post_cycle_failure_uses_same_retry_policy(
+def test_signal_halt_persists_retry_beyond_five_attempts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    waits, alerts, state, attempts = _run_failure(monkeypatch, tmp_path, post_cycle=True)
+    _, alerts, state, attempts = _run_failure(monkeypatch, tmp_path, iterations=6)
 
-    assert attempts == 5
-    assert waits == [300.0] * 15
+    assert attempts == 6
+    assert all(event != "day_skipped" for event, _ in alerts)
+    assert pd.Timestamp(state["pending_decision_time"]) == TARGET
+    assert state["attempts"] == 6
+
+
+def test_post_cycle_failure_retries_without_skipping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, alerts, state, attempts = _run_failure(monkeypatch, tmp_path, post_cycle=True, iterations=6)
+
+    assert attempts == 6
+    assert all(event != "day_skipped" for event, _ in alerts)
+    assert pd.Timestamp(state["pending_decision_time"]) == TARGET
+    assert state["attempts"] == 6
+
+
+def test_deadline_skips_pending_day_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    previous = TARGET - pd.Timedelta(days=1)
+    state_path.write_text(
+        json.dumps({"last_processed_decision_time": previous.isoformat(), "pending_decision_time": TARGET.isoformat(), "attempts": 9}),
+        encoding="utf-8",
+    )
+    next_release = READY + pd.Timedelta(days=1)
+    _, alerts, state, _ = _run_failure(
+        monkeypatch, tmp_path, iterations=1, now=next_release, state_path=state_path,
+    )
+
     assert [event for event, _ in alerts].count("day_skipped") == 1
-    assert state["attempts"] == 0
+    assert pd.Timestamp(state["pending_decision_time"]) == TARGET + pd.Timedelta(days=1)
     assert pd.Timestamp(state["last_processed_decision_time"]) == TARGET
+
+
+def test_fixed_deploy_recovers_within_deadline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(scheduler, "_strategy_params_present", lambda _: True, raising=False)
+    monkeypatch.setattr(scheduler, "prune_old_audit_logs", lambda *_: 0)
+    monkeypatch.setattr(scheduler, "_daemon_alert", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        scheduler,
+        "run_shadow_cycle",
+        lambda *_a, **_k: CycleReport(status="COMPLETE", reason=None, decision_time=TARGET, intent_count=0),
+    )
+    failures = {"left": 2}
+
+    def flaky_signal(_target: pd.Timestamp) -> None:
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise RuntimeError("halt")
+
+    artifact = tmp_path / "weights.parquet"
+    artifact.touch()
+    state_path = tmp_path / "state.json"
+    scheduler.run_daemon(
+        LiveSettings(),
+        artifact,
+        state_path,
+        sleep_fn=lambda _seconds: None,
+        now_fn=lambda: READY,
+        max_iterations=3,
+        refresh_fn=lambda *_a, **_k: None,
+        signal_step_fn=flaky_signal,
+        prune_fn=lambda: None,
+        venue_fn=lambda _target: None,
+    )
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert pd.Timestamp(state["last_processed_decision_time"]) == TARGET
+    assert state["pending_decision_time"] is None
+
+
+def test_halt_streak_alerts_fire_at_geometric_counts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(scheduler, "_strategy_params_present", lambda _: True, raising=False)
+    monkeypatch.setattr(scheduler, "prune_old_audit_logs", lambda *_: 0)
+    alerts: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        scheduler,
+        "_daemon_alert",
+        lambda _settings, *, event, detail, **_kwargs: alerts.append((event, detail)) or True,
+    )
+    artifact = tmp_path / "weights.parquet"
+    artifact.touch()
+    scheduler.run_daemon(
+        LiveSettings(alert_halt_streak=2),
+        artifact,
+        tmp_path / "state.json",
+        sleep_fn=lambda _seconds: None,
+        now_fn=lambda: READY,
+        max_iterations=9,
+        refresh_fn=lambda *_a, **_k: None,
+        signal_step_fn=lambda _target: (_ for _ in ()).throw(RuntimeError("halt")),
+        prune_fn=lambda: None,
+        venue_fn=lambda _target: None,
+    )
+    counts = [int(detail.split("consecutive_halts=")[1].split()[0]) for event, detail in alerts if event == "halt_streak"]
+    assert counts == [2, 4, 8]
 
 
 @pytest.mark.parametrize("post_cycle", [False, True])
@@ -162,9 +240,9 @@ def test_busy_stage_members_are_the_only_interruptible_stages(
     assert set(events) == {"cycle_interrupted"}
 
 
-def test_attempt_cap_must_be_positive() -> None:
+def test_settings_reject_removed_attempt_cap_kwarg() -> None:
     with pytest.raises(ValueError, match="daemon_max_attempts_per_day"):
-        LiveSettings(daemon_max_attempts_per_day=0)
+        LiveSettings(daemon_max_attempts_per_day=5)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("post_cycle", [False, True])

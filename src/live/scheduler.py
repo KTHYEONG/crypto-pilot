@@ -467,6 +467,14 @@ def _ban_aware_backoff(table_backoff_s: float, now_epoch: float) -> float:
     return float(table_backoff_s)
 
 
+def _halt_streak_alert_due(consecutive_halts: int, streak: int) -> bool:
+    """True at streak multiples whose quotient is a power of two (streak 2 fires at 2, 4, 8, 16, ...)."""
+    if consecutive_halts < streak or consecutive_halts % streak != 0:
+        return False
+    quotient = consecutive_halts // streak
+    return quotient & (quotient - 1) == 0
+
+
 def _retry_or_skip(
     settings: LiveSettings,
     *,
@@ -479,23 +487,8 @@ def _retry_or_skip(
     wait: Callable[[float, pd.Timestamp | None], None],
     shutdown: ShutdownFlag | None,
 ) -> bool:
-    """Persist one failed attempt, wait its backoff, or mark the daily budget exhausted."""
+    """Persist one failed attempt and wait its backoff; the staleness deadline at loop top abandons the day."""
     new_attempts = attempts + 1
-    if new_attempts >= settings.daemon_max_attempts_per_day:
-        _daemon_alert(
-            settings,
-            event="day_skipped",
-            detail=f"attempts={new_attempts} cause={failure_cause}",
-            decision_time=target,
-            now=now_fn(),
-            dedupe_key=default_dedupe_key("day_skipped", target),
-        )
-        _save_daemon_state(
-            state_path,
-            DaemonState(last_processed_decision_time=target, pending_decision_time=None, attempts=0),
-        )
-        return False
-
     _save_daemon_state(
         state_path,
         DaemonState(
@@ -880,7 +873,7 @@ def run_daemon(
             if target < earliest_fresh:
                 skipped_last = earliest_fresh - pd.Timedelta(days=1)
                 _daemon_alert(settings, event="day_skipped", detail=f"catchup skipped={target.date().isoformat()}..{skipped_last.date().isoformat()}", decision_time=skipped_last, now=now_fn(), dedupe_key=f"day_skipped:{target.date()}..{skipped_last.date()}")
-                _save_daemon_state(state_path, DaemonState(last_processed_decision_time=skipped_last, pending_decision_time=None, attempts=0))
+                _save_daemon_state(state_path, state := DaemonState(last_processed_decision_time=skipped_last, pending_decision_time=None, attempts=0))
                 target = earliest_fresh
                 attempts = 0
 
@@ -992,7 +985,7 @@ def run_daemon(
         if signal_status == "HALT":
             status = "HALT"
             consecutive_halts += 1
-            if consecutive_halts >= settings.alert_halt_streak:
+            if _halt_streak_alert_due(consecutive_halts, settings.alert_halt_streak):
                 _daemon_alert(settings, event="halt_streak", detail=f"consecutive_halts={consecutive_halts} cause={failure_cause}", decision_time=target, now=now_fn(), dedupe_key=f"halt_streak:{target.isoformat()}:{consecutive_halts}")
             _beat_tick = now_fn()
             _beat_table = DAEMON_RETRY_BACKOFF_SECONDS[
@@ -1077,7 +1070,7 @@ def run_daemon(
             consecutive_halts = 0
         else:
             consecutive_halts += 1
-            if consecutive_halts >= settings.alert_halt_streak:
+            if _halt_streak_alert_due(consecutive_halts, settings.alert_halt_streak):
                 _daemon_alert(settings, event="halt_streak", detail=f"consecutive_halts={consecutive_halts} cause={failure_cause}", decision_time=target, now=now_fn(), dedupe_key=f"halt_streak:{target.isoformat()}:{consecutive_halts}")
 
         try:

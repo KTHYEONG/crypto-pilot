@@ -214,8 +214,8 @@ COVERED_SCENARIOS: tuple[str, ...] = (
 )
 
 # SCENARIO_RESIL_04-intraday-retry-bounded
-def test_SCENARIO_RESIL_04_intraday_retry_bounded(tmp_path, monkeypatch):  # noqa: D103
-    """SCENARIO_RESIL_04-intraday-retry-bounded"""
+def test_SCENARIO_RESIL_04_intraday_retry_persists_until_deadline(tmp_path, monkeypatch):  # noqa: D103
+    """SCENARIO_RESIL_04-intraday-retry-persists-until-deadline"""
     import pandas as pd
     import src.live.scheduler as sched
     monkeypatch.setattr(sched, "_strategy_params_present", lambda settings: True, raising=False)
@@ -249,7 +249,7 @@ def test_SCENARIO_RESIL_04_intraday_retry_bounded(tmp_path, monkeypatch):  # noq
         cur[0] += pd.Timedelta(seconds=s)
 
     run_daemon(
-        LiveSettings(daemon_catchup_buffer_minutes=10.0, daemon_max_attempts_per_day=5),
+        LiveSettings(daemon_catchup_buffer_minutes=10.0),
         artifact,
         state_path,
         sleep_fn=sleep_fn,
@@ -257,9 +257,10 @@ def test_SCENARIO_RESIL_04_intraday_retry_bounded(tmp_path, monkeypatch):  # noq
         max_iterations=6,
         refresh_fn=lambda *a, **k: None, signal_step_fn=lambda *a, **k: None, prune_fn=lambda: None,
     )
-    assert len([c for c in calls if c == dt]) == 5
+    assert len([c for c in calls if c == dt]) == 6
     saved = json.loads(state_path.read_text())
-    assert pd.Timestamp(saved["last_processed_decision_time"]) == dt
+    assert pd.Timestamp(saved["pending_decision_time"]) == dt
+    assert saved["attempts"] == 6
     # Second part: first HALT second COMPLETE -> 2 calls
     calls2: list = []
 
@@ -280,7 +281,7 @@ def test_SCENARIO_RESIL_04_intraday_retry_bounded(tmp_path, monkeypatch):  # noq
         cur2[0] += pd.Timedelta(seconds=s)
 
     run_daemon(
-        LiveSettings(daemon_catchup_buffer_minutes=10.0, daemon_max_attempts_per_day=5),
+        LiveSettings(daemon_catchup_buffer_minutes=10.0),
         artifact,
         state_path2,
         sleep_fn=sleep_fn2,
@@ -692,7 +693,6 @@ def test_run_daemon_emails_alert_on_halt_streak(tmp_path, monkeypatch) -> None:
     sched.run_daemon(
         LiveSettings(
             alert_halt_streak=2,
-            daemon_max_attempts_per_day=1,
             alert_gmail_user="bot@gmail.com",
             alert_gmail_app_password="pw",
             alert_outbox_path=str(tmp_path / "outbox.json"),
@@ -708,7 +708,7 @@ def test_run_daemon_emails_alert_on_halt_streak(tmp_path, monkeypatch) -> None:
     )
 
     assert "halt_streak" in emails
-    assert emails.count("halt_streak") == 2
+    assert emails.count("halt_streak") == 1
 
 
 def test_run_daemon_proceeds_degraded_when_cached_data_fresh_enough(tmp_path, monkeypatch) -> None:
@@ -802,7 +802,7 @@ def test_run_daemon_legacy_none_refresh_still_proceeds(tmp_path, monkeypatch) ->
     assert hb["status"] == "COMPLETE"
 
 
-def test_run_daemon_alerts_day_skipped_when_cycle_halts_on_last_attempt(tmp_path, monkeypatch) -> None:
+def test_run_daemon_cycle_halt_retry_persists_without_day_skip(tmp_path, monkeypatch) -> None:
     import subprocess
     import pandas as pd
     import src.live.scheduler as sched
@@ -833,7 +833,7 @@ def test_run_daemon_alerts_day_skipped_when_cycle_halts_on_last_attempt(tmp_path
     monkeypatch.setattr(sched, "run_shadow_cycle", _halt_cycle)
 
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=1, alert_halt_streak=5),
+        LiveSettings(alert_halt_streak=5),
         artifact,
         state_path,
         sleep_fn=lambda s: None,
@@ -844,13 +844,13 @@ def test_run_daemon_alerts_day_skipped_when_cycle_halts_on_last_attempt(tmp_path
         prune_fn=lambda: None,
     )
 
-    skipped = [detail for event, detail in alerts if event == "day_skipped"]
-    assert skipped == ["attempts=1 cause=cycle status=HALT reason=reconcile_breach"]
+    assert all(event != "day_skipped" for event, _ in alerts)
     saved = json.loads(state_path.read_text())
-    assert pd.Timestamp(saved["last_processed_decision_time"]) == target
+    assert pd.Timestamp(saved["pending_decision_time"]) == target
+    assert saved["attempts"] == 1
 
 
-def test_run_daemon_alerts_day_skipped_when_signal_step_fails_on_last_attempt(tmp_path, monkeypatch) -> None:
+def test_run_daemon_signal_failure_retry_persists_without_day_skip(tmp_path, monkeypatch) -> None:
     import subprocess
     import pandas as pd
     import src.live.scheduler as sched
@@ -883,7 +883,7 @@ def test_run_daemon_alerts_day_skipped_when_signal_step_fails_on_last_attempt(tm
         raise subprocess.CalledProcessError(1, ["python", "-m", "src.cli.main", "live", "frozen-step"])
 
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=1, alert_halt_streak=1),
+        LiveSettings(alert_halt_streak=1),
         artifact,
         state_path,
         sleep_fn=lambda s: None,
@@ -896,7 +896,7 @@ def test_run_daemon_alerts_day_skipped_when_signal_step_fails_on_last_attempt(tm
 
     assert cycle_calls == []
     assert any(event == "halt_streak" and detail.startswith("consecutive_halts=1 cause=strategy_step CalledProcessError:") for event, detail in alerts)
-    assert any(event == "day_skipped" and detail.startswith("attempts=1 cause=strategy_step CalledProcessError:") for event, detail in alerts)
+    assert all(event != "day_skipped" for event, _ in alerts)
 
 
 def test_run_daemon_halt_streak_detail_names_crashed_cycle_exception(tmp_path, monkeypatch) -> None:
@@ -928,7 +928,7 @@ def test_run_daemon_halt_streak_detail_names_crashed_cycle_exception(tmp_path, m
     monkeypatch.setattr(sched, "run_shadow_cycle", _crash)
 
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=5, alert_halt_streak=1),
+        LiveSettings(alert_halt_streak=1),
         artifact,
         state_path,
         sleep_fn=lambda s: None,
@@ -942,7 +942,7 @@ def test_run_daemon_halt_streak_detail_names_crashed_cycle_exception(tmp_path, m
     assert [a for a in alerts if a[0] != "venue_capture_failed"] == [("halt_streak", "consecutive_halts=1 cause=cycle crashed RuntimeError")]
 
 
-def test_run_daemon_alerts_halt_streak_once_per_decision_day(tmp_path, monkeypatch) -> None:
+def test_run_daemon_halt_streak_alert_follows_retry_persistence(tmp_path, monkeypatch) -> None:
     import pandas as pd
     import src.live.scheduler as sched
     from src.live.runner import CycleReport
@@ -976,7 +976,7 @@ def test_run_daemon_alerts_halt_streak_once_per_decision_day(tmp_path, monkeypat
         cur[0] += pd.Timedelta(seconds=s)
 
     sched.run_daemon(
-        LiveSettings(alert_webhook_url="https://h.example", alert_halt_streak=2, daemon_max_attempts_per_day=1, alert_outbox_path=str(tmp_path / "outbox.json")),
+        LiveSettings(alert_webhook_url="https://h.example", alert_halt_streak=2, alert_outbox_path=str(tmp_path / "outbox.json")),
         artifact,
         tmp_path / "state.json",
         sleep_fn=sleep_fn,
@@ -987,10 +987,8 @@ def test_run_daemon_alerts_halt_streak_once_per_decision_day(tmp_path, monkeypat
         prune_fn=lambda: None,
     )
 
-    day2 = day1 + pd.Timedelta(days=1)
-    day3 = day1 + pd.Timedelta(days=2)
-    assert [dt for ev, dt in events if ev == "halt_streak"] == [day2, day3]
-    assert [dt for ev, dt in events if ev == "day_skipped"] == [day1, day2, day3]
+    assert [dt for ev, dt in events if ev == "halt_streak"] == [day1]
+    assert all(ev != "day_skipped" for ev, _ in events)
 
 
 def test_run_daemon_degraded_alert_detail_includes_refresh_failure_count(tmp_path, monkeypatch) -> None:
@@ -1086,7 +1084,7 @@ def test_run_daemon_halt_streak_detail_names_generic_signal_step_exception(tmp_p
         raise RuntimeError("worker died")
 
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=1, alert_halt_streak=1),
+        LiveSettings(alert_halt_streak=1),
         artifact,
         state_path,
         sleep_fn=lambda s: None,
@@ -1099,7 +1097,7 @@ def test_run_daemon_halt_streak_detail_names_generic_signal_step_exception(tmp_p
 
     assert cycle_calls == []
     assert ("halt_streak", "consecutive_halts=1 cause=strategy_step RuntimeError: worker died") in alerts
-    assert ("day_skipped", "attempts=1 cause=strategy_step RuntimeError: worker died") in alerts
+    assert all(event != "day_skipped" for event, _ in alerts)
 
 
 def test_save_daemon_state_is_atomic_when_replace_fails(tmp_path, monkeypatch) -> None:
@@ -1203,7 +1201,7 @@ def test_run_daemon_writes_full_state_once_and_legacy_writer_removed(tmp_path, m
         lambda settings, decision_time, artifact_path, *, now: CycleReport(status="HALT", reason="x", decision_time=decision_time, intent_count=0),
     )
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=1, alert_halt_streak=5), artifact, halted_state,
+        LiveSettings(alert_halt_streak=5), artifact, halted_state,
         sleep_fn=lambda s: None, now_fn=lambda: ready,
         max_iterations=1, refresh_fn=lambda *a, **k: None, signal_step_fn=lambda t: None, prune_fn=lambda: None,
     )
@@ -1619,7 +1617,7 @@ def test_run_daemon_restores_consecutive_halts_from_halted_heartbeat(tmp_path, m
     )
 
     sched.run_daemon(
-        LiveSettings(alert_halt_streak=4, daemon_max_attempts_per_day=5), artifact, state_path,
+        LiveSettings(alert_halt_streak=4), artifact, state_path,
         sleep_fn=lambda s: None, now_fn=lambda: ready, max_iterations=1,
         refresh_fn=lambda *a, **k: None, signal_step_fn=lambda t: None, prune_fn=lambda: None,
     )
@@ -1663,7 +1661,7 @@ def test_run_daemon_does_not_restore_halts_from_complete_or_unreadable_heartbeat
     for index, content in enumerate(heartbeats):
         hb_path.write_text(content, encoding="utf-8")
         sched.run_daemon(
-            LiveSettings(alert_halt_streak=2, daemon_max_attempts_per_day=5), artifact, tmp_path / f"state{index}.json",
+            LiveSettings(alert_halt_streak=2), artifact, tmp_path / f"state{index}.json",
             sleep_fn=lambda s: None, now_fn=lambda: ready, max_iterations=1,
             refresh_fn=lambda *a, **k: None, signal_step_fn=lambda t: None, prune_fn=lambda: None,
         )
@@ -1751,7 +1749,7 @@ def test_run_daemon_signal_step_halt_waits_backoff_and_keeps_pending(tmp_path, m
         raise subprocess.CalledProcessError(1, ["python", "-m", "src.cli.main", "live", "frozen-step"])
 
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=5, alert_halt_streak=5), artifact, state_path,
+        LiveSettings(alert_halt_streak=5), artifact, state_path,
         sleep_fn=waits.append, now_fn=lambda: ready,
         max_iterations=1, refresh_fn=lambda *a, **k: None, signal_step_fn=_failing_signal_step, prune_fn=lambda: None,
         venue_fn=lambda t: "captured",
@@ -1831,7 +1829,7 @@ def test_run_daemon_logs_stage_elapsed_even_when_stage_fails(tmp_path, monkeypat
 
     with caplog.at_level(logging.INFO, logger="LiveScheduler"):
         sched.run_daemon(
-            LiveSettings(daemon_max_attempts_per_day=1), artifact, state_path,
+            LiveSettings(), artifact, state_path,
             sleep_fn=lambda s: None, now_fn=lambda: ready,
             max_iterations=1, refresh_fn=_refresh_boom, signal_step_fn=_signal_boom, prune_fn=lambda: None,
         )
@@ -2379,7 +2377,7 @@ def test_daemon_frozen_step_integrity_error_halts_with_cause(tmp_path, monkeypat
         raise DataIntegrityError("unit history gap")
 
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=5), tmp_path / "w.parquet", tmp_path / "state.json",
+        LiveSettings(), tmp_path / "w.parquet", tmp_path / "state.json",
         sleep_fn=lambda s: None, now_fn=lambda: ready, max_iterations=1,
         refresh_fn=lambda *a, **k: None, signal_step_fn=_gap, prune_fn=lambda: None, venue_fn=lambda target: None,
     )
@@ -2988,7 +2986,7 @@ def test_heartbeat_pulse_survives_crashing_cycle(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(sched, "run_shadow_cycle", _crash)
     sched.run_daemon(
-        LiveSettings(daemon_max_attempts_per_day=1), artifact, tmp_path / "state.json",
+        LiveSettings(), artifact, tmp_path / "state.json",
         sleep_fn=lambda s: None, now_fn=lambda: ready, max_iterations=1,
         refresh_fn=lambda *a, **k: None, signal_step_fn=lambda t: None, prune_fn=lambda: None,
     )
@@ -3142,7 +3140,7 @@ def test_heartbeat_pulse_join_timeout_warns(tmp_path, monkeypatch, caplog) -> No
 
 
 def test_day_skipped_survives_delivery_outage(tmp_path, monkeypatch) -> None:
-    """전송 장애 시 day_skipped는 유실되지 않고 채널 복구 후 1회 배달된다."""
+    """A day_skipped raised by the staleness deadline survives a delivery outage and is redelivered once."""
     import pandas as pd
     import src.live.scheduler as sched
     from src.live.runner import CycleReport
@@ -3170,19 +3168,22 @@ def test_day_skipped_survives_delivery_outage(tmp_path, monkeypatch) -> None:
     def sleep_fn(s):
         cur[0] += pd.Timedelta(seconds=s)
 
-    settings = LiveSettings(alert_webhook_url="https://h.example", daemon_max_attempts_per_day=1, alert_outbox_path=str(tmp_path / "outbox.json"))
-    sched.run_daemon(settings, artifact, tmp_path / "state.json", sleep_fn=sleep_fn, now_fn=now_fn, max_iterations=1, refresh_fn=lambda *a, **k: None, signal_step_fn=lambda *a, **k: None, prune_fn=lambda: None)
+    state_path = tmp_path / "state.json"
+    sched._save_daemon_state(state_path, sched.DaemonState(last_processed_decision_time=base + pd.Timedelta(days=3)))
+    settings = LiveSettings(alert_webhook_url="https://h.example", alert_outbox_path=str(tmp_path / "outbox.json"))
+    sched.run_daemon(settings, artifact, state_path, sleep_fn=sleep_fn, now_fn=now_fn, max_iterations=1, refresh_fn=lambda *a, **k: None, signal_step_fn=lambda *a, **k: None, prune_fn=lambda: None)
     assert "day_skipped" in delivered
+    failed_attempts = delivered.count("day_skipped")
     state["up"] = True
     from src.live.alerting import drain_alerts
 
     report = drain_alerts(settings, now=cur[0] + pd.Timedelta(seconds=3600), blocking=True)
     assert report.pending == 0
-    assert delivered.count("day_skipped") == 2
+    assert delivered.count("day_skipped") == failed_attempts + 1
 
 
 def test_halt_streak_alerts_once_per_streak_length_across_restart(tmp_path, monkeypatch) -> None:
-    """연속 HALT 3회는 streak 2·3 알림만 남기고 재시작 후에도 중복하지 않는다."""
+    """Three consecutive HALTs alert only at streak 2 and never duplicate across a restart."""
     import pandas as pd
     import src.live.scheduler as sched
     from src.live.runner import CycleReport
@@ -3209,7 +3210,7 @@ def test_halt_streak_alerts_once_per_streak_length_across_restart(tmp_path, monk
     def sleep_fn(s):
         cur[0] += pd.Timedelta(seconds=s)
 
-    settings = LiveSettings(alert_webhook_url="https://h.example", alert_halt_streak=2, daemon_max_attempts_per_day=5, alert_outbox_path=str(tmp_path / "outbox.json"))
+    settings = LiveSettings(alert_webhook_url="https://h.example", alert_halt_streak=2, alert_outbox_path=str(tmp_path / "outbox.json"))
 
     def _run_once(max_iterations):
         sched.run_daemon(settings, artifact, tmp_path / "state.json", sleep_fn=sleep_fn, now_fn=now_fn, max_iterations=max_iterations, refresh_fn=lambda *a, **k: None, signal_step_fn=lambda *a, **k: None, prune_fn=lambda: None)
@@ -3217,7 +3218,7 @@ def test_halt_streak_alerts_once_per_streak_length_across_restart(tmp_path, monk
     _run_once(2)
     _run_once(1)
     streaks = sorted({d.split("consecutive_halts=")[1].split()[0].rstrip(",") for d in delivered if d.startswith("consecutive_halts=")})
-    assert streaks == ["2", "3"]
+    assert streaks == ["2"]
 
 
 def test_heartbeat_carries_expected_by_for_every_stage(tmp_path, monkeypatch) -> None:
@@ -3768,7 +3769,7 @@ def test_venue_capture_failure_alerts_once(tmp_path, monkeypatch) -> None:
     artifact = tmp_path / "w.parquet"
     artifact.touch()
     sched.run_daemon(
-        LiveSettings(heartbeat_path=str(tmp_path / "hb.json"), daemon_max_attempts_per_day=1), artifact, tmp_path / "state.json",
+        LiveSettings(heartbeat_path=str(tmp_path / "hb.json")), artifact, tmp_path / "state.json",
         sleep_fn=lambda s: None, now_fn=lambda: cur[0], max_iterations=1,
         refresh_fn=lambda t: None, signal_step_fn=lambda t: (_ for _ in ()).throw(RuntimeError("halt")),
         prune_fn=lambda: None, venue_fn=lambda t: "failed", prefetch_fn=lambda t: None,
@@ -3950,7 +3951,7 @@ def test_halt_backoff_keeps_expected_by_and_pings_fail(tmp_path, monkeypatch) ->
         in_wait[0] = True
 
     run_daemon(
-        LiveSettings(daemon_catchup_buffer_minutes=10.0, daemon_max_attempts_per_day=5),
+        LiveSettings(daemon_catchup_buffer_minutes=10.0),
         tmp_path / "w.parquet",
         tmp_path / "state.json",
         sleep_fn=sleep_fn,

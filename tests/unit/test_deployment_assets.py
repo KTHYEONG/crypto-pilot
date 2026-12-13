@@ -811,11 +811,17 @@ def test_gate_holds_inside_decision_window_until_cycle_complete() -> None:
 
     from src.application.ops.daemon_idle_gate import decide_deploy
 
-    # 결정 윈도우(23:00 공개 15분 전 ~ 익일 02:00 UTC) 안에서는 idle 이어도 사이클 완료 전에는 막는다.
+    # 결정 윈도우 안에서 daemon이 아직 당일을 집어들지 않았으면(decision_time 전일) 막고, 집어든 뒤 idle이면 통과한다.
     now = datetime.fromisoformat("2026-09-15T01:30:00+00:00")
-    idle = {"stage": "idle", "status": "AWAITING_DATA", "ts": "2026-09-15T01:29:00+00:00"}
-    held = decide_deploy(idle, now=now, waited_s=0.0, max_wait_s=3600.0, stale_after_s=2700.0)
-    assert (held.action, held.reason) == ("wait", "decision_window:AWAITING_DATA")
+    stale_pickup = {
+        "stage": "idle", "status": "AWAITING_DATA",
+        "decision_time": "2026-09-13T00:00:00+00:00", "ts": "2026-09-15T01:29:00+00:00",
+    }
+    held = decide_deploy(stale_pickup, now=now, waited_s=0.0, max_wait_s=3600.0, stale_after_s=2700.0)
+    assert (held.action, held.reason) == ("wait", "decision_window:awaiting_pickup")
+    picked_up = {**stale_pickup, "decision_time": "2026-09-14T00:00:00+00:00"}
+    idle_in_window = decide_deploy(picked_up, now=now, waited_s=0.0, max_wait_s=3600.0, stale_after_s=2700.0)
+    assert (idle_in_window.action, idle_in_window.reason) == ("proceed", "idle_in_window:AWAITING_DATA")
     done = {
         "stage": "idle", "status": "COMPLETE",
         "decision_time": "2026-09-14T23:00:00+00:00", "ts": "2026-09-15T01:29:00+00:00",
@@ -1238,3 +1244,23 @@ def test_dockerfile_commit_arg_follows_dependency_layer() -> None:
 
     # A per-commit build arg before these layers rebuilds ~490 MB of dependencies on every deploy.
     assert apt < deps < dockerfile.index('ARG GIT_SHA=""') < dockerfile.index("COPY . .")
+
+
+def test_deploy_preflight_before_promote() -> None:
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    pull = deploy.index("vps_pull_verified '$IMAGE'")
+    preflight = deploy.index("vps_stage manifest_preflight")
+    promote = deploy.index("vps_promote_latest '$IMAGE'")
+    recreate = deploy.index("compose_recreate.sh '$IMAGE:latest'")
+    assert pull < preflight < promote < recreate
+    preflight_line = deploy[preflight:promote]
+    assert "live manifest-check" in preflight_line
+    assert "--no-deps" in preflight_line
+    lib = (ROOT / "deploy" / "vps-deploy-lib.sh").read_text(encoding="utf-8")
+    assert 'docker pull "${image_repo}:sha-${sha}"' in lib
+    assert "CRYPTO_LIVE_IMAGE='$IMAGE:sha-$GITHUB_SHA'" in preflight_line
+
+
+def test_compose_image_override_default() -> None:
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "image: ${CRYPTO_LIVE_IMAGE:-ghcr.io/kthyeong/crypto-pilot-live:latest}" in compose

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from datetime import timedelta
 
 from src.application.ops import daemon_idle_gate
 from src.common import daemon_stages
@@ -41,3 +42,48 @@ def test_complete_cycle_in_window_proceeds() -> None:
     }
     decision = decide_deploy(heartbeat, now=now, waited_s=0.0, max_wait_s=600.0, stale_after_s=3600.0)
     assert (decision.action, decision.reason) == ("proceed", "cycle_complete")
+
+
+def _gate(heartbeat: dict[str, object], now_iso: str, waited_s: float = 0.0) -> tuple[str, str]:
+    from datetime import datetime
+
+    from src.application.ops.daemon_idle_gate import decide_deploy
+
+    now = datetime.fromisoformat(now_iso).replace(tzinfo=daemon_idle_gate.UTC)
+    ts = (now - timedelta(seconds=60)).isoformat()
+    decision = decide_deploy(
+        {"ts": ts, **heartbeat}, now=now, waited_s=waited_s, max_wait_s=3 * 3600.0, stale_after_s=2700.0
+    )
+    return decision.action, decision.reason
+
+
+def test_halt_idle_in_window_proceeds() -> None:
+    action, reason = _gate(
+        {"status": "HALT", "stage": "idle", "decision_time": "2026-01-02T00:00:00+00:00"},
+        "2026-01-03T00:00:00",
+    )
+    assert (action, reason) == ("proceed", "idle_in_window:HALT")
+
+
+def test_busy_in_window_waits() -> None:
+    action, reason = _gate(
+        {"status": "RUNNING", "stage": "execute", "decision_time": "2026-01-02T00:00:00+00:00"},
+        "2026-01-02T23:00:00",
+    )
+    assert (action, reason) == ("wait", "busy:execute")
+
+
+def test_release_lead_waits() -> None:
+    action, reason = _gate(
+        {"status": "HALT", "stage": "idle", "decision_time": "2026-01-01T00:00:00+00:00"},
+        "2026-01-02T22:50:00",
+    )
+    assert (action, reason) == ("wait", "decision_window:release")
+
+
+def test_awaiting_pickup_waits() -> None:
+    action, reason = _gate(
+        {"status": "HALT", "stage": "idle", "decision_time": "2026-01-01T00:00:00+00:00"},
+        "2026-01-02T23:20:00",
+    )
+    assert (action, reason) == ("wait", "decision_window:awaiting_pickup")

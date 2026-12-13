@@ -21,18 +21,18 @@ def _hb(status: str, stage: str, decision: datetime, ts: datetime) -> dict[str, 
     }
 
 
-def test_deploy_waits_during_retry_backoff_inside_window() -> None:
+def test_deploy_proceeds_during_retry_backoff_inside_window() -> None:
     now = D.replace(hour=23, minute=40)
     hb = _hb("HALT", "idle", D, now)
     decision = decide_deploy(hb, now=now, waited_s=0.0, max_wait_s=10800.0, stale_after_s=2700.0)
-    assert decision.action == "wait"
+    assert (decision.action, decision.reason) == ("proceed", "idle_in_window:HALT")
 
 
-def test_deploy_waits_while_awaiting_data() -> None:
+def test_deploy_proceeds_while_awaiting_data_inside_window() -> None:
     now = D.replace(hour=23, minute=20)
     hb = _hb("AWAITING_DATA", "idle", D, now)
     decision = decide_deploy(hb, now=now, waited_s=0.0, max_wait_s=10800.0, stale_after_s=2700.0)
-    assert decision.action == "wait"
+    assert (decision.action, decision.reason) == ("proceed", "idle_in_window:AWAITING_DATA")
 
 
 def test_deploy_proceeds_once_day_completed() -> None:

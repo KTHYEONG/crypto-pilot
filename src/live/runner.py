@@ -870,16 +870,20 @@ def _ml_tilt_models_appended(raw: dict[str, Any], current: dict[str, Any]) -> bo
     return after[: len(before)] == before
 
 
-def _assert_run_manifest_compatible(settings: LiveSettings) -> None:
+def check_run_manifest_compatible(settings: LiveSettings) -> dict[str, Any] | None:
+    """Return the manifest with allowed updates applied in memory, or None when nothing changes.
+
+    Raises DataIntegrityError on any disallowed mismatch. Never writes.
+    """
     path = _run_manifest_path(settings)
     if path is None or not path.exists():
-        return
-    raw = json.loads(path.read_text(encoding="utf-8"))
+        return None
+    raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     current = _current_run_manifest(settings, pd.Timestamp.now(tz="UTC"))
     compared = ("strategy_id", "name_clip", "execution_policy", "mode", "unit_bootstrap_sha256", "ml_tilt_digest")
     mismatched = [key for key in compared if raw.get(key) != current.get(key)]
     if not mismatched:
-        return
+        return None
     from src.strategy.targets import strategy_id_matches  # noqa: PLC0415
 
     allowed = set()
@@ -900,10 +904,16 @@ def _assert_run_manifest_compatible(settings: LiveSettings) -> None:
             raw[key] = current[key]
         if "ml_tilt_digest" in allowed:
             raw["ml_tilt_models"] = current["ml_tilt_models"]
-        durable_write_text(path, json.dumps(raw, indent=2, sort_keys=True))
-        return
+        return raw
     key = mismatched[0]
     raise DataIntegrityError(f"run manifest mismatch key={key} manifest={raw.get(key)!r} current={current.get(key)!r}")
+
+
+def _assert_run_manifest_compatible(settings: LiveSettings) -> None:
+    updated = check_run_manifest_compatible(settings)
+    path = _run_manifest_path(settings)
+    if updated is not None and path is not None:
+        durable_write_text(path, json.dumps(updated, indent=2, sort_keys=True))
 
 
 def _ensure_run_manifest(settings: LiveSettings, now: pd.Timestamp) -> None:

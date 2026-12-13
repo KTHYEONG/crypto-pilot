@@ -382,3 +382,49 @@ def test_shadow_cycle_paper_skips_release_gate(monkeypatch) -> None:
     calls = _stub_shadow(monkeypatch, "paper", "[RISK] would refuse")
     _run_shadow_cycle(_shadow_args())
     assert calls == {"gate": 0, "cycle": 1}
+
+
+def test_manifest_check_exit_codes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import src.live.runner as runner_mod
+    import src.live.settings as settings_mod
+    from src.common.errors import DataIntegrityError
+
+    settings = settings_mod.LiveSettings(record_run_id="flow_mom_cli_check_20261108")
+    monkeypatch.setattr(settings_mod, "LiveSettings", lambda: settings)
+    monkeypatch.setattr(runner_mod, "check_run_manifest_compatible", lambda _settings: None)
+    args = _live_parser().parse_args(["manifest-check"])
+    args.handler(args)
+    assert capsys.readouterr().out.startswith("manifest-check ok run_id=flow_mom_cli_check_20261108 updates=-")
+
+    def _mismatch(_settings: object) -> None:
+        raise DataIntegrityError("run manifest mismatch key=ml_tilt_digest manifest='a' current='b'")
+
+    monkeypatch.setattr(runner_mod, "check_run_manifest_compatible", _mismatch)
+    with pytest.raises(SystemExit) as excinfo:
+        args.handler(args)
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert err.startswith("manifest-check FAIL run manifest mismatch key=ml_tilt_digest")
+
+
+def test_manifest_check_reports_updated_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    import src.live.runner as runner_mod
+    import src.live.settings as settings_mod
+
+    manifest = tmp_path / "run_manifest.json"
+    manifest.write_text(json.dumps({"ml_tilt_digest": "old", "strategy_id": "s"}), encoding="utf-8")
+    settings = settings_mod.LiveSettings(record_run_id="flow_mom_cli_updates_20261108")
+    monkeypatch.setattr(settings_mod.LiveSettings, "run_root", lambda _self: tmp_path)
+    monkeypatch.setattr(settings_mod, "LiveSettings", lambda: settings)
+    monkeypatch.setattr(
+        runner_mod, "check_run_manifest_compatible",
+        lambda _settings: {"ml_tilt_digest": "new", "strategy_id": "s"},
+    )
+    args = _live_parser().parse_args(["manifest-check"])
+    args.handler(args)
+    assert capsys.readouterr().out == "manifest-check ok run_id=flow_mom_cli_updates_20261108 updates=ml_tilt_digest\n"
+    assert json.loads(manifest.read_text(encoding="utf-8"))["ml_tilt_digest"] == "old"
