@@ -1259,6 +1259,8 @@ def test_deploy_preflight_before_promote() -> None:
     lib = (ROOT / "deploy" / "vps-deploy-lib.sh").read_text(encoding="utf-8")
     assert 'docker pull "${image_repo}:sha-${sha}"' in lib
     assert "CRYPTO_LIVE_IMAGE='$IMAGE:sha-$GITHUB_SHA'" in preflight_line
+    # The remote script arrives on ssh stdin; a container that inherits it would swallow the remaining steps.
+    assert "live manifest-check </dev/null" in preflight_line
 
 
 def test_compose_image_override_default() -> None:

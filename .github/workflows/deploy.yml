@@ -275,7 +275,7 @@ jobs:
           echo '$GHCR_PAT' | docker login ghcr.io -u '$GHCR_USER' --password-stdin
           vps_pull_verified '$IMAGE' '$GITHUB_SHA'
           vps_stage manifest_preflight
-          CRYPTO_LIVE_IMAGE='$IMAGE:sha-$GITHUB_SHA' docker compose run --rm --no-deps -T mhs-live uv run python -m src.cli.main live manifest-check
+          CRYPTO_LIVE_IMAGE='$IMAGE:sha-$GITHUB_SHA' docker compose run --rm --no-deps -T mhs-live uv run python -m src.cli.main live manifest-check </dev/null
           vps_promote_latest '$IMAGE' '$GITHUB_SHA'
           vps_stage recreate
           bash ~/crypto-pilot/deploy/compose_recreate.sh '$IMAGE:latest'
