@@ -34,6 +34,10 @@ FAKE_BACKUP = '''#!/usr/bin/env bash
 echo '["backup"]' >> "$CALLS"
 exit "${FAKE_BACKUP_RC:-0}"
 '''
+# The job compares the wall clock with its raw-backfill deadline, so only that query is pinned.
+FAKE_DATE = '''#!/usr/bin/env bash
+if [ "$*" = "-u +%H%M" ]; then echo 1400; else exec /usr/bin/date "$@"; fi
+'''
 
 
 def _executable(path: Path, text: str) -> None:
@@ -52,6 +56,7 @@ def _run_job(
 ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
     _executable(tmp_path / "docker", FAKE_DOCKER)
     _executable(tmp_path / "df", FAKE_DF)
+    _executable(tmp_path / "date", FAKE_DATE)
     _executable(tmp_path / "deploy/backup/crypto-pilot-backup.sh", FAKE_BACKUP)
     pending_dir = tmp_path / "data/public_archive/_jobs/pending"
     pending_dir.mkdir(parents=True)
