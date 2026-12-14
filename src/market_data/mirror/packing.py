@@ -143,7 +143,7 @@ def _verified_sha256(downloader: BinanceVisionDownloader, ref: SourceRef, dest: 
     try:
         if not downloader.download_object(key=f"{ref.key}.CHECKSUM", dest=checksum):
             return None
-        fields = checksum.read_text(encoding="ascii").split()
+        fields = checksum.read_text(encoding="utf-8").split()
     finally:
         checksum.unlink(missing_ok=True)
     if not fields or not _CHECKSUM_HEX.fullmatch(fields[0]):

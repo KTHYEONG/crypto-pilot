@@ -105,6 +105,23 @@ def test_multipart_etag_uses_checksum(fake_vision: FakeVision, tmp_path: Path) -
     assert report.failed_sources == 0
 
 
+def test_multipart_checksum_naming_non_ascii_symbol_verifies(fake_vision: FakeVision, tmp_path: Path) -> None:
+    import hashlib
+
+    key = _key("币安人生USDT", "2024-01-01")
+    data = zip_of(_csv("2024-01-01"))
+    fake_vision.put(key, data, etag="abc123-2")
+    checksum = f"{hashlib.sha256(data).hexdigest()}  {key.rsplit('/', 1)[-1]}\n"
+    fake_vision.put(f"{key}.CHECKSUM", checksum.encode("utf-8"))
+    config = _config(tmp_path)
+
+    report = _run(fake_vision, config)
+
+    assert report.built_sources == 1
+    assert report.failed_sources == 0
+    assert [r.key for sc in load_index(config.outbox_index_dir, "bookDepth") for r in sc.sources] == [key]
+
+
 def test_unencodable_goes_verbatim_unaltered(fake_vision: FakeVision, tmp_path: Path) -> None:
     key = _key("BTCUSDT", "2024-01-01")
     crlf = zip_of(HEADER.replace(b"\n", b"\r\n") + b"2024-01-01 00:00:00,-5.00,1.0,2.0\r\n")
