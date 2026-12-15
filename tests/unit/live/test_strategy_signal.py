@@ -163,6 +163,36 @@ def test_release_hour_guards_causality(layout: dict[str, Path]) -> None:
     assert not _report_path(layout).exists()
 
 
+def test_step_logs_one_phase_timing_line(layout: dict[str, Path], caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+    import re
+
+    with caplog.at_level(logging.INFO, logger="src.live.strategy_signal"):
+        _run(_DAY, layout)
+    lines = [r.getMessage() for r in caplog.records if "stage=strategy_phases" in r.getMessage()]
+    assert len(lines) == 1
+    assert re.fullmatch(
+        r"\[ALGO\] stage=strategy_phases gate_s=\d+\.\d book_s=\d+\.\d proxy_s=\d+\.\d rss_peak_mb=(?:\d+\.\d|na)", lines[0],
+    )
+
+
+def test_book_logs_one_phase_timing_line(panel_root: Path, caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+    import re
+
+    symbols = tuple(_SYMS)
+    with caplog.at_level(logging.INFO, logger="src.live.strategy_book"):
+        build_live_strategy_book(
+            panel_root, symbols, panel_start=_START, panel_end=_START + pd.Timedelta(days=150),
+        )
+    lines = [r.getMessage() for r in caplog.records if "stage=strategy_book" in r.getMessage()]
+    assert len(lines) == 1
+    assert re.fullmatch(
+        rf"\[ALGO\] stage=strategy_book symbols={len(symbols)} load_panel_s=\d+\.\d targets_s=\d+\.\d ml_tilt_s=0\.0",
+        lines[0],
+    )
+
+
 def test_writes_levered_row_equal_to_exposure_times_unit_book(layout: dict[str, Path]) -> None:
     report = _run(_DAY, layout)
     data_start = _START

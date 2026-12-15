@@ -8,6 +8,8 @@ Kelly sizing.
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,6 +46,7 @@ from src.strategy.store import MlTiltValues, ml_tilt_values, strategy_values
 from src.strategy.targets import FLOW_MOM_TOP20, build_strategy_targets
 from src.strategy.universe import build_pit_roster
 
+_logger = logging.getLogger(__name__)
 _REQUIRED_COLUMNS = ("close", "quote_vol", "taker_buy_quote")
 
 
@@ -314,6 +317,7 @@ def build_live_strategy_book(
         raise DataIntegrityError("panel shorter than LIVE_SIGNAL_WARMUP_DAYS")
     root = str(Path(data_root) / "ohlcv")
     end_inclusive = end - pd.Timedelta(hours=1)
+    t_load = time.perf_counter()
     try:
         panel = load_base_panel(
             root, "1h", _REQUIRED_COLUMNS, start, end_inclusive,
@@ -321,8 +325,10 @@ def build_live_strategy_book(
         )
     except ValueError as exc:
         raise DataIntegrityError(f"1h source unavailable: {exc}") from exc
+    load_panel_s = time.perf_counter() - t_load
     # 창 안에 봉이 하나도 없는 심볼(창 이전 상장폐지 등)은 패널에 없다. 로스터에 들 수 없고 시장
     # 대용치에도 기여하지 않으므로 전체 이력 결과와 같게 하려면 창에 존재하는 심볼로 좁힌다.
+    t_targets = time.perf_counter()
     census_list = [sym for sym in census_list if sym in panel["close"].columns]
     if not census_list:
         raise DataIntegrityError("no census symbol has 1h bars inside the panel window")
@@ -355,8 +361,11 @@ def build_live_strategy_book(
     )
     clipped = clip_names_preserving_gross(candidate.target_weights, strategy_values().name_clip)
     valid_from = start.normalize() + pd.Timedelta(days=int(LIVE_SIGNAL_WARMUP_DAYS))
+    targets_s = time.perf_counter() - t_targets
+    ml_tilt_s = 0.0
     ml_digest: str | None = None
     if ml_tilt_model_dir is not None:
+        t_ml = time.perf_counter()
         # The caller extends ``panel_start`` by ``live_ml_warmup_days()``; the kept range stays at the C0 start.
         valid_from = valid_from + pd.Timedelta(days=ema_warmup_days(_required_ml_tilt_values()))
         clipped, ml_digest = _apply_live_ml_tilt(
@@ -365,6 +374,7 @@ def build_live_strategy_book(
             daily_close=daily_close, daily_quote_volume=daily_quote_volume,
             census=tuple(census_list), blocked_frame=blocked_frame,
         )
+        ml_tilt_s = time.perf_counter() - t_ml
     entries = pd.DatetimeIndex(clipped.index).tz_convert("UTC")
     decisions = entries - pd.Timedelta(days=1)
     unit_weights = pd.DataFrame(
@@ -386,6 +396,10 @@ def build_live_strategy_book(
     daily_sigma = pd.DataFrame(
         sigma_daily.reindex(decisions_kept).to_numpy(dtype="float64"),
         index=decisions_kept, columns=census_list, dtype="float64",
+    )
+    _logger.info(
+        "[ALGO] stage=strategy_book symbols=%d load_panel_s=%.1f targets_s=%.1f ml_tilt_s=%.1f",
+        len(census_list), load_panel_s, targets_s, ml_tilt_s,
     )
     return LiveStrategyBook(
         unit_weights=unit_weights, snapshot_closes=snapshot_closes,

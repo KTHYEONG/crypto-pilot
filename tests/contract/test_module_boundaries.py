@@ -501,7 +501,7 @@ def test_no_function_exceeds_length_budget() -> None:
         "src/live/runner.py::run_shadow_cycle": 434,  # exec depth readiness gate wiring; paper tape feed and latency audit.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
         "src/live/scheduler.py::run_daemon": 370,  # pre-release prefetch slot loop; ML tilt staged boundary alert loop (+4 lines over the retrain-due block).
-        "src/live/strategy_signal.py::run_strategy_signal_step": 325,  # ML tilt warm-up panel and boundary report; next-boundary trainable_from (+4 lines).
+        "src/live/strategy_signal.py::run_strategy_signal_step": 330,  # ML tilt warm-up panel and boundary report; next-boundary trainable_from (+4 lines); phase timing line (+5 lines).
         "src/engine/account_ledger.py::replay_account": 282,
         "src/lab/mhs/evaluation/windows.py::_book_outcome": 368,
         "src/engine/execution/window_stream.py::_iter_mhs_execution_windows": 382,

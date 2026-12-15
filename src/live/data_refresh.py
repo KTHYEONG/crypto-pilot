@@ -400,11 +400,13 @@ def refresh_live_market_data(
         tail = kline_state[sym][0]
         return tail is not None and tail >= expected_tail and funding_fresh[sym]
 
-    def _observe_all(names: Iterable[str]) -> None:
+    def _observe_all(names: Iterable[str]) -> float:
+        started = time.perf_counter()
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
             list(pool.map(_observe, names))
+        return time.perf_counter() - started
 
-    _observe_all(symbols_list)
+    observe_before_s = _observe_all(symbols_list)
     funding_fresh_before = dict(funding_fresh)
     funding_needs_fetch_before = dict(funding_needs_fetch)
 
@@ -503,7 +505,7 @@ def refresh_live_market_data(
     deadline_skipped = 0
     incomplete = 0
     not_current: list[str] = []
-    _observe_all(pending)
+    observe_after_s = _observe_all(pending)
     for sym in symbols_list:
         if sym in fresh_set:
             continue
@@ -541,9 +543,9 @@ def refresh_live_market_data(
     elapsed_s = time.perf_counter() - t0
 
     _logger.info(
-        "[DATA] stage=refresh_live_market_data total=%d fresh=%d refreshed=%d failed=%d deadline_skipped=%d incomplete=%d required_incomplete=%d deadline_hit=%s staleness_h=%.1f klines_elapsed_s=%.1f funding_elapsed_s=%.1f elapsed_s=%.1f ok=%s ip_blocked=%s funding_stale=%d absent=%d funding_blocked=%s funding_intervals=%s funding_transition_fetch=%d",
+        "[DATA] stage=refresh_live_market_data total=%d fresh=%d refreshed=%d failed=%d deadline_skipped=%d incomplete=%d required_incomplete=%d deadline_hit=%s staleness_h=%.1f klines_elapsed_s=%.1f funding_elapsed_s=%.1f elapsed_s=%.1f ok=%s ip_blocked=%s funding_stale=%d absent=%d funding_blocked=%s funding_intervals=%s funding_transition_fetch=%d observe_before_s=%.1f observe_after_s=%.1f",
         total, fresh, refreshed, failed, deadline_skipped, incomplete, len(required_incomplete), deadline_hit, staleness, klines_elapsed_s, funding_elapsed_s, elapsed_s, ok, ip_blocked.is_set(), funding_stale, len(absent), funding_blocked.is_set(),
-        "none" if funding_intervals is None else len(funding_intervals.interval_ms), funding_transition_fetch,
+        "none" if funding_intervals is None else len(funding_intervals.interval_ms), funding_transition_fetch, observe_before_s, observe_after_s,
     )
     if not_current_sample:
         _logger.warning("[DATA] stage=refresh_live_market_data not_current_sample=%s", ",".join(not_current_sample))

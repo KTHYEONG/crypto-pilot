@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from pydantic import SecretStr
 
 from src.common.durable_io import durable_replace, durable_write_text
 from src.common.errors import DataIntegrityError
+from src.common.process_stats import format_mb, peak_rss_mb
 from src.core.params import (
     ACCOUNT_MIN_MOMENT_DAYS,
     ACCOUNT_PRIOR_DAYS,
@@ -258,6 +260,7 @@ def run_strategy_signal_step(
             evidence: <symbols>"); plus a stale venue ladder past ``venue_max_age``, a venue
             snapshot captured after ``now``, or a missing decision bar per the gate above.
     """
+    t_step = time.perf_counter()
     day = pd.Timestamp(decision_day)
     day = day.tz_localize("UTC") if day.tzinfo is None else day.tz_convert("UTC")
     day = day.normalize()
@@ -379,10 +382,12 @@ def run_strategy_signal_step(
             return combined
 
         blocked_callable = _blocked
+    t_book = time.perf_counter()
     book = build_live_strategy_book(
         Path(data_root), census, panel_start=panel_start, panel_end=panel_end,
         blocked_decisions=blocked_callable, ml_tilt_model_dir=ml_tilt_model_dir,
     )
+    t_proxy = time.perf_counter()
     if day not in book.unit_weights.index:
         raise DataIntegrityError(f"no book row for {day.date()}")
     # 북은 창 안에 봉이 있는 심볼로 census를 좁히므로, 이후 정렬 기준은 북의 컬럼이다.
@@ -417,6 +422,8 @@ def run_strategy_signal_step(
         settlements=settlements,
     )
     history = extend_unit_history(bootstrap, forward, proxy)
+    _logger.info("[ALGO] stage=strategy_phases gate_s=%.1f book_s=%.1f proxy_s=%.1f rss_peak_mb=%s",
+                 t_book - t_step, t_proxy - t_book, time.perf_counter() - t_proxy, format_mb(peak_rss_mb()))
     # HALT 이후 재시도가 낡은 창으로 되돌아가지 않도록, 이후 점검이 실패하기 전에 forward를 먼저 영속화한다.
     forward_new = history[history.index > bootstrap.index[-1]]
     forward_path.parent.mkdir(parents=True, exist_ok=True)
