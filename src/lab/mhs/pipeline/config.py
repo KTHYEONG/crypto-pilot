@@ -123,7 +123,7 @@ def resolve_cli_request(explicit: Mapping[str, Any]) -> MhsDiagnosticRequest:
         committee_kelly_sizing=committee_kelly_sizing,
         committee_growth_diagnostic=bool(_get("committee_growth_diagnostic")),
         committee_capital=committee_capital,
-        committee_member_set=member_set,  # type: ignore[arg-type]
+        committee_member_set=member_set,
         committee_tranche_smoothing=smoothing,
         committee_regime_adaptive_tranche=committee_regime_adaptive_tranche,
         committee_tranche_count=tranche_count,
