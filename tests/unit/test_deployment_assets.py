@@ -1246,6 +1246,23 @@ def test_dockerfile_commit_arg_follows_dependency_layer() -> None:
     assert apt < deps < dockerfile.index('ARG GIT_SHA=""') < dockerfile.index("COPY . .")
 
 
+def test_dockerfile_bakes_bytecode_but_keeps_runtime_write_off() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    # Every job is a fresh `docker run --rm` as a non-root user: bytecode must exist in the image, never be written at runtime.
+    assert "PYTHONDONTWRITEBYTECODE=1" in dockerfile
+    assert "UV_COMPILE_BYTECODE=1" in dockerfile
+    compile_step = dockerfile.index("/app/.venv/bin/python -m compileall -q src")
+    # The project is installed in place, so src is compiled only after the source is copied and synced.
+    assert dockerfile.index("COPY . .") < dockerfile.rindex("uv sync --frozen --no-dev\n") < compile_step
+    assert compile_step < dockerfile.index("capture_fingerprint")
+
+    # Host-side bytecode never enters the build context; the image compiles its own.
+    ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "__pycache__" in ignored
+    assert "*.pyc" in ignored
+
+
 def test_deploy_preflight_before_promote() -> None:
     deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
     pull = deploy.index("vps_pull_verified '$IMAGE'")
