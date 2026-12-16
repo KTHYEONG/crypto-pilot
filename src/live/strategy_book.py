@@ -435,8 +435,8 @@ def _funding_coverage_ms(series: pd.Series | None) -> tuple[int | None, int]:
     idx = idx[~idx.isna()]
     if len(idx) == 0:
         return None, FUNDING_DEFAULT_INTERVAL_MS
-    millis = [int(stamp.value // 1_000_000) for stamp in idx]
-    return max(millis), infer_funding_interval_ms(millis)
+    millis = idx.as_unit("ns").asi8 // 1_000_000
+    return int(millis.max()), infer_funding_interval_ms(millis)
 
 
 def unit_proxy_returns(

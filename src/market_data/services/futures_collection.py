@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 
 from src.common.errors import DataIntegrityError
@@ -29,12 +30,14 @@ _VISION_ARCHIVE_LAG: pd.Timedelta = pd.Timedelta(days=32)
 _VISION_FETCH_MAX_WORKERS: int = 4
 
 
-def infer_funding_interval_ms(timestamps_ms: Iterable[int]) -> int:
-    ts = sorted({int(t) for t in timestamps_ms})
+def infer_funding_interval_ms(timestamps_ms: Iterable[int] | npt.NDArray[np.int64]) -> int:
+    if isinstance(timestamps_ms, np.ndarray) and timestamps_ms.ndim == 1 and timestamps_ms.dtype.kind in "iu":
+        ts = [int(t) for t in np.unique(timestamps_ms)[-(_FUNDING_INTERVAL_SAMPLE + 1):]]
+    else:
+        ts = sorted({int(t) for t in timestamps_ms})[-(_FUNDING_INTERVAL_SAMPLE + 1):]
     if len(ts) < 2:
         return FUNDING_DEFAULT_INTERVAL_MS
-    tail = ts[-(_FUNDING_INTERVAL_SAMPLE + 1):]
-    diffs = [b - a for a, b in itertools.pairwise(tail)]
+    diffs = [b - a for a, b in itertools.pairwise(ts)]
     # A too-short estimate costs one extra fetch; a too-long one hides missed settlements.
     return max(1, round(min(diffs) / 3_600_000)) * 3_600_000
 
