@@ -19,6 +19,7 @@ from src.engine.backtest_evidence import daily_adv_participation, daily_fill_par
 from src.engine.execution.integrity import replay_ledger_certified
 from src.engine.strategy_backtest import StrategyBacktestRun
 from src.strategy.release import strategy_signal_digest
+from src.strategy.risk_overlays import signal_digest_with_overlay
 
 _logger = logging.getLogger(__name__)
 
@@ -165,8 +166,12 @@ def strategy_backtest_payload(
             [dict(entry) for entry in getattr(run, "data_availability_withdrawals", ())],
         ),
         "design_data_cutoff": candidate.strategy.design_data_cutoff.isoformat(),
-        "signal_digest": run.ml_tilt_digest if run.ml_tilt_digest is not None else strategy_signal_digest(candidate.strategy),
+        "signal_digest": signal_digest_with_overlay(
+            run.ml_tilt_digest if run.ml_tilt_digest is not None else strategy_signal_digest(candidate.strategy),
+            run.risk_overlay_digest,
+        ),
         "ml_tilt_digest": run.ml_tilt_digest,
+        "risk_overlay_digest": run.risk_overlay_digest,
         "report_periods": cast(JsonValue, periods),
         "research_only": True,
     }

@@ -695,3 +695,63 @@ def test_holdout_run_does_not_prune_discovery_runs(tmp_path, monkeypatch) -> Non
     assert (strategy_root / "discovery_unit" / "result.json").exists()
     assert (strategy_root / "discovery_account" / "result.json").exists()
     assert (root / "flow_mom.holdout.jsonl").exists()
+
+
+def test_strategy_cli_vol_aware_clip_flag_builds_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--vol-aware-clip-ref carries VolAwareClipConfig into the strategy request; omitting it leaves the overlay off."""
+    from src.strategy.risk_overlays import VolAwareClipConfig
+
+    seen = _install_strategy(monkeypatch)
+    backtest_mod.run_strategy_backtest_command(_parse([*_strategy_argv(tmp_path), "--vol-aware-clip-ref", "3.0"]))
+    assert seen["request"].vol_aware_clip == VolAwareClipConfig(sigma_ref_annual=3.0)
+    backtest_mod.run_strategy_backtest_command(_parse(_strategy_argv(tmp_path, "--output", str(tmp_path / "plain.json"))))
+    assert seen["request"].vol_aware_clip is None
+
+
+def _install_holdout_strategy(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.engine.backtest_persist as persist_mod
+    import src.engine.strategy_backtest as run_mod
+
+    def _fake_run(request, *args, **kwargs):
+        index = pd.date_range("2026-07-01", periods=3, freq="D", tz="UTC")
+        returns = pd.Series(np.zeros(3), index=index, dtype="float64")
+        return types.SimpleNamespace(
+            request=request,
+            evidence=types.SimpleNamespace(base_daily=types.SimpleNamespace(returns=returns)),
+            source_gap_excluded_symbols=(),
+        )
+
+    monkeypatch.setattr(run_mod, "run_strategy_backtest", _fake_run)
+    monkeypatch.setattr(run_mod, "load_strategy_source", lambda request: types.SimpleNamespace(request=request))
+    monkeypatch.setattr(backtest_mod, "_strategy_run_statistics", lambda run: {})
+    monkeypatch.setattr(
+        persist_mod, "persist_strategy_backtest",
+        lambda run, output, **kwargs: Path(output).write_text("{}", encoding="utf-8"),
+    )
+
+
+def test_strategy_holdout_look_uses_overlay_digest(tmp_path, monkeypatch) -> None:
+    """The strategy look is journaled under the overlay composite with the flag and the base without it."""
+    from src.strategy.release import strategy_signal_digest
+    from src.strategy.risk_overlays import VolAwareClipConfig, signal_digest_with_overlay, vol_aware_clip_digest
+
+    root = _patch_releases_root(monkeypatch, tmp_path)
+    _install_holdout_strategy(monkeypatch)
+    strategy = backtest_mod._strategy_policy(20)
+    base = strategy_signal_digest(strategy)
+    journal = root / "flow_mom.holdout.jsonl"
+    window = ["--source-start", "2024-01-01"]
+    backtest_mod.run_strategy_backtest_command(_parse([
+        "backtest", "strategy", *window, "--start", "2026-07-01", "--end", "2026-08-01", "--vol-aware-clip-ref", "3.0",
+        "--output", str(tmp_path / "overlay.json"),
+    ]))
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    expected = signal_digest_with_overlay(base, vol_aware_clip_digest(VolAwareClipConfig(sigma_ref_annual=3.0)))
+    assert rows[-1]["signal_digest"] == expected
+    assert expected != base
+    backtest_mod.run_strategy_backtest_command(_parse([
+        "backtest", "strategy", *window, "--start", "2026-08-01", "--end", "2026-09-01",
+        "--output", str(tmp_path / "plain.json"),
+    ]))
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["signal_digest"] == base

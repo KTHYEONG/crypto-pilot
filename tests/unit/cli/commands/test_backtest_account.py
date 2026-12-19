@@ -480,3 +480,44 @@ def test_account_ml_tilt_invalid_models_exit(tmp_path: Path, monkeypatch: pytest
     _install_account(monkeypatch, tmp_path)
     with pytest.raises(SystemExit, match="invalid ml tilt models"):
         backtest_mod.run_account_replay_command(_parse(_account_argv("--ml-tilt-models", str(tmp_path / "models"))))
+
+
+def test_account_cli_vol_aware_clip_flag_builds_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--vol-aware-clip-ref carries VolAwareClipConfig into the request; omitting it leaves the overlay off."""
+    import src.application.strategy_account as app_mod
+    from src.strategy.risk_overlays import VolAwareClipConfig
+
+    _install_account(monkeypatch, tmp_path)
+    captured: dict = {}
+
+    def _capture(request: object) -> object:
+        captured["request"] = request
+        raise SystemExit(0)
+
+    monkeypatch.setattr(app_mod, "run_account_replay", _capture)
+    with pytest.raises(SystemExit):
+        backtest_mod.run_account_replay_command(_parse(_account_argv("--vol-aware-clip-ref", "3.0")))
+    assert captured["request"].vol_aware_clip == VolAwareClipConfig(sigma_ref_annual=3.0)
+    with pytest.raises(SystemExit):
+        backtest_mod.run_account_replay_command(_parse(_account_argv()))
+    assert captured["request"].vol_aware_clip is None
+
+
+def test_account_cli_holdout_look_uses_overlay_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The post-design look is journaled under the overlay composite with the flag and the base without it."""
+    from src.strategy.release import strategy_signal_digest
+    from src.strategy.risk_overlays import VolAwareClipConfig, signal_digest_with_overlay, vol_aware_clip_digest
+    from src.strategy.targets import FLOW_MOM_TOP20
+
+    _install_account(monkeypatch, tmp_path)
+    journal = tmp_path / "default_releases" / "flow_mom.holdout.jsonl"
+    base = strategy_signal_digest(FLOW_MOM_TOP20)
+    window = ["--source-start", "2024-01-01", "--start", "2026-07-01", "--end", "2026-08-01"]
+    backtest_mod.run_account_replay_command(_parse(["backtest", "account", *window, "--vol-aware-clip-ref", "3.0"]))
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    expected = signal_digest_with_overlay(base, vol_aware_clip_digest(VolAwareClipConfig(sigma_ref_annual=3.0)))
+    assert rows[-1]["signal_digest"] == expected
+    assert expected != base
+    backtest_mod.run_account_replay_command(_parse(["backtest", "account", *window, "--start", "2026-08-01", "--end", "2026-09-01"]))
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert rows[-1]["signal_digest"] == base

@@ -54,6 +54,7 @@ from src.strategy.ml_tilt import (
 )
 from src.strategy.ml_tilt_snapshot import snapshot_member_rank_features
 from src.strategy.release import strategy_signal_digest
+from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip, vol_aware_clip_digest
 from src.strategy.store import MlTiltValues, ml_tilt_values
 from src.strategy.targets import (
     MemberSnapshotCache,
@@ -93,6 +94,7 @@ class StrategyBacktestRequest:
     memory_budget: MhsMemoryBudget | None = None
     execution_bound: StrategyExecutionBound = "OHLCV_IMMEDIATE_TAKER"
     ml_tilt_model_dir: Path | None = None
+    vol_aware_clip: VolAwareClipConfig | None = None
 
     def __post_init__(self) -> None:
         for name in ("source_start", "evaluation_start", "evaluation_end"):
@@ -134,6 +136,8 @@ class StrategyBacktestRequest:
                 raise DataIntegrityError("ml_tilt_model_dir must be a Path or None")
             if self.strategy.name_clip is None or self.strategy.exposure_multiplier != 1.0:
                 raise DataIntegrityError("ml tilt requires the unit clip book (name_clip set, exposure_multiplier 1.0)")
+        if self.vol_aware_clip is not None and not isinstance(self.vol_aware_clip, VolAwareClipConfig):
+            raise DataIntegrityError("vol_aware_clip must be a VolAwareClipConfig or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +152,7 @@ class StrategySourceContext:
     daily_close: pd.DataFrame
     daily_quote_volume: pd.DataFrame
     ml_tilt_digest: str | None = None
+    risk_overlay_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +233,7 @@ class StrategyBacktestRun:
     settlement_registry: InstrumentSettlementRegistry = EMPTY_SETTLEMENT_REGISTRY
     daily_adv: pd.DataFrame | None = None
     ml_tilt_digest: str | None = None
+    risk_overlay_digest: str | None = None
 
 
 class LakeCoverageError(DataIntegrityError):
@@ -736,10 +742,21 @@ def build_request_targets(
     ml_digest: str | None = None
     if request.ml_tilt_model_dir is not None:
         candidate, ml_digest = _ml_tilt_candidate(request, candidate, full_candidate, source, roster, blocked_decisions)
+    overlay_digest: str | None = None
+    if request.vol_aware_clip is not None:
+        entry_offset = pd.Timedelta(days=1, hours=int(request.strategy.entry_hour_utc))
+        weights = vol_aware_clip(
+            candidate.target_weights, source.hourly_panels["close"], entry_offset=entry_offset,
+            snapshot_hour_utc=int(request.strategy.snapshot_hour_utc), config=request.vol_aware_clip,
+        )
+        candidate = StrategyTargets(
+            target_weights=weights, signal_available_at=candidate.signal_available_at, strategy=candidate.strategy,
+        )
+        overlay_digest = vol_aware_clip_digest(request.vol_aware_clip)
     context = StrategySourceContext(
         census=census, funding_by_symbol=funding_by_symbol, funding_failures=funding_failures,
         root=root, budget=budget, daily_close=daily_close, daily_quote_volume=daily_quote_volume,
-        ml_tilt_digest=ml_digest,
+        ml_tilt_digest=ml_digest, risk_overlay_digest=overlay_digest,
     )
     return candidate, context
 
@@ -820,4 +837,5 @@ def run_strategy_backtest(
         settlement_registry=settlement_registry,
         daily_adv=causal_adv_sigma(context.daily_quote_volume, context.daily_close)[0],
         ml_tilt_digest=context.ml_tilt_digest,
+        risk_overlay_digest=context.risk_overlay_digest,
     )

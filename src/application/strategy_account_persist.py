@@ -20,6 +20,7 @@ from src.core.params import (
     ACCOUNT_UNIT_REFERENCE_CAPITAL,
     STRESS_COST_MULTIPLIER,
 )
+from src.strategy.risk_overlays import signal_digest_with_overlay
 
 if TYPE_CHECKING:
     from src.application.strategy_account import AccountReplayRequest
@@ -238,7 +239,7 @@ def _account_path_statistics(
     return out
 
 
-def _persist_account_run(request: AccountReplayRequest, strategy: Any, policy: Any, unit: Any, result: Any, reconciliation: dict[str, Any], *, stress: Any, rules_captured_at: str, venue_path: str, ml_tilt_digest: str | None = None) -> AccountReplayReport:
+def _persist_account_run(request: AccountReplayRequest, strategy: Any, policy: Any, unit: Any, result: Any, reconciliation: dict[str, Any], *, stress: Any, rules_captured_at: str, venue_path: str, ml_tilt_digest: str | None = None, risk_overlay_digest: str | None = None) -> AccountReplayReport:
     """Persist account.json, daily parquet, export and catalog row for one replay."""
     # Headlines are derived before the run directory exists so a degenerate ledger leaves no empty run dir.
     unit_headlines = _account_headlines(unit.daily_equity, ACCOUNT_UNIT_REFERENCE_CAPITAL)
@@ -264,6 +265,9 @@ def _persist_account_run(request: AccountReplayRequest, strategy: Any, policy: A
         if ml_tilt_digest is not None:
             payload["ml_tilt_digest"] = ml_tilt_digest
             payload["signal_digest"] = ml_tilt_digest
+        if risk_overlay_digest is not None:
+            payload["risk_overlay_digest"] = risk_overlay_digest
+            payload["signal_digest"] = signal_digest_with_overlay(payload["signal_digest"], risk_overlay_digest)
         payload["design_data_cutoff"] = strategy.design_data_cutoff.isoformat()
         payload["stress_execution"] = {
             "mode": request.execution,

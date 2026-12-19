@@ -25,6 +25,7 @@ from src.core.params import (
     PROCESS_EVALUATION_CEILING,
 )
 from src.core.resources import MhsMemoryBudget
+from src.strategy.risk_overlays import VolAwareClipConfig
 from src.strategy.store import ml_tilt_values, refuse_example_store, strategy_values
 
 if TYPE_CHECKING:
@@ -45,6 +46,22 @@ def _utc_timestamp(raw: str | None, label: str, default: pd.Timestamp) -> pd.Tim
     if parsed.tzinfo is None:
         parsed = parsed.tz_localize("UTC")
     return parsed.tz_convert("UTC")
+
+
+def _vol_aware_clip_config(args: argparse.Namespace) -> VolAwareClipConfig | None:
+    ref: float | None = getattr(args, "vol_aware_clip_ref", None)
+    return None if ref is None else VolAwareClipConfig(sigma_ref_annual=ref)
+
+
+def _holdout_look_digest(strategy: StrategySpec, ml_digest: str | None, clip: VolAwareClipConfig | None) -> str | None:
+    """Digest that journals a holdout look: the overlay composite when the clip is on, else the ML digest."""
+    if clip is None:
+        return ml_digest
+    from src.strategy.release import strategy_signal_digest
+    from src.strategy.risk_overlays import signal_digest_with_overlay, vol_aware_clip_digest
+
+    base = ml_digest if ml_digest is not None else strategy_signal_digest(strategy)
+    return signal_digest_with_overlay(base, vol_aware_clip_digest(clip))
 
 
 def _resolve_budget(args: argparse.Namespace) -> MhsMemoryBudget:
@@ -108,6 +125,10 @@ def add_backtest_commands(backtest_parser: argparse.ArgumentParser) -> None:
         "--ml-tilt-models", type=Path, default=None,
         help="Directory of boundary LightGBM models (from backtest ml-train); forces variant account_unit and blends the ML tilt into C0.",
     )
+    strategy.add_argument(
+        "--vol-aware-clip-ref", type=float, default=None,
+        help="Research-only per-name vol-aware clip (annualized sigma reference, e.g. 3.0); off by default.",
+    )
     strategy.set_defaults(handler=run_strategy_backtest_command)
     ml_train = sub.add_parser(
         "ml-train",
@@ -160,6 +181,10 @@ def add_backtest_commands(backtest_parser: argparse.ArgumentParser) -> None:
     account.add_argument("--total-tree-pss-bytes", type=int, default=None, help="Total process-tree PSS ceiling in bytes.")
     account.add_argument("--replay-tree-pss-bytes", type=int, default=None, help="Replay process-tree PSS ceiling in bytes.")
     account.add_argument("--min-available-bytes", type=int, default=None, help="Minimum effective physical headroom in bytes.")
+    account.add_argument(
+        "--vol-aware-clip-ref", type=float, default=None,
+        help="Research-only per-name vol-aware clip (annualized sigma reference, e.g. 3.0); off by default.",
+    )
     account.set_defaults(handler=run_account_replay_command)
     add_fill_calibration_command(sub)
     add_fill_parity_command(sub)
@@ -548,7 +573,10 @@ def run_strategy_backtest_command(args: argparse.Namespace) -> None:
     if bool(getattr(args, "neighbors", False)) and (evaluate_holdout or end > strategy.design_data_cutoff):
         # Neighbors are a selection set: scoring them on post-design data would pick a variant on the holdout.
         raise SystemExit("holdout evaluation cannot run discovery neighbors")
-    _holdout_gate(strategy.strategy_id, start, end, strategy=strategy, signal_digest_override=ml_digest)
+    _holdout_gate(
+        strategy.strategy_id, start, end, strategy=strategy,
+        signal_digest_override=_holdout_look_digest(strategy, ml_digest, _vol_aware_clip_config(args)),
+    )
     execution = getattr(args, "execution", "taker")
     if execution not in ("taker", "maker"):
         raise SystemExit(f"execution must be 'taker' or 'maker', got {execution!r}")
@@ -573,6 +601,7 @@ def run_strategy_backtest_command(args: argparse.Namespace) -> None:
             memory_budget=budget,
             execution_bound=execution_bound,
             ml_tilt_model_dir=ml_dir,
+            vol_aware_clip=_vol_aware_clip_config(args),
         )
     except (DataIntegrityError, ValueError) as exc:
         raise SystemExit(f"invalid strategy backtest request: {exc}") from exc
@@ -779,7 +808,7 @@ def run_account_replay_command(args: argparse.Namespace) -> None:
             raise SystemExit(f"invalid ml tilt models: {exc}") from exc
     record_post_design_look(
         "flow_mom_top20", "flow_mom", FLOW_MOM_TOP20, start, end, purpose="account_replay",
-        signal_digest_override=ml_digest,
+        signal_digest_override=_holdout_look_digest(FLOW_MOM_TOP20, ml_digest, _vol_aware_clip_config(args)),
     )
     from src.application.strategy_account import AccountReplayError, AccountReplayRequest, run_account_replay
 
@@ -798,6 +827,7 @@ def run_account_replay_command(args: argparse.Namespace) -> None:
         export_unit_returns=Path(export) if (export := getattr(args, "export_unit_returns", None)) is not None else None,
         ml_tilt_model_dir=ml_dir,
         expected_ml_tilt_digest=ml_digest,
+        vol_aware_clip=_vol_aware_clip_config(args),
     )
     try:
         report = run_account_replay(request)

@@ -112,7 +112,7 @@ def _write_same_book_reference(
     base_cagr: float | None = None, base_mdd: float | None = None,
     evaluation_start: str = "2025-01-01T00:00:00+00:00",
     evaluation_end: str = "2025-02-01T00:00:00+00:00",
-    ml_tilt_digest: str | None = None,
+    ml_tilt_digest: str | None = None, risk_overlay_digest: str | None = None,
 ) -> dict:
     if name_clip is ...:
         from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT
@@ -133,6 +133,7 @@ def _write_same_book_reference(
         json.dumps({
             "name_clip": name_clip, "exposure_multiplier": exposure_multiplier,
             **({} if ml_tilt_digest is None else {"ml_tilt_digest": ml_tilt_digest}),
+            **({} if risk_overlay_digest is None else {"risk_overlay_digest": risk_overlay_digest}),
         }),
         encoding="utf-8",
     )

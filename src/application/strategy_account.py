@@ -45,6 +45,7 @@ from src.core.params import (
     STRESS_COST_MULTIPLIER,
 )
 from src.core.resources import MhsMemoryBudget
+from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip_digest
 from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT, StrategySpec, resolve_strategy_id, strategy_id_matches
 
 if TYPE_CHECKING:
@@ -100,6 +101,7 @@ class AccountReplayRequest:
     export_unit_returns: Path | None = None
     ml_tilt_model_dir: Path | None = None
     expected_ml_tilt_digest: str | None = None
+    vol_aware_clip: VolAwareClipConfig | None = None
 
 
 def validate_account_replay_request(request: AccountReplayRequest) -> None:
@@ -220,6 +222,7 @@ def _latest_same_book_reference(
     evaluation_start: pd.Timestamp,
     evaluation_end: pd.Timestamp,
     ml_tilt_digest: str | None = None,
+    risk_overlay_digest: str | None = None,
 ) -> dict[str, Any] | None:
     """Latest canonical strategy backtest run (``mhs_frozen``) of the exact book the account ledger replays.
 
@@ -266,6 +269,8 @@ def _latest_same_book_reference(
             continue
         if payload.get("ml_tilt_digest") != ml_tilt_digest:
             continue
+        if payload.get("risk_overlay_digest") != risk_overlay_digest:
+            continue
         reference = {**record, "name_clip": payload.get("name_clip"), "exposure_multiplier": payload.get("exposure_multiplier")}
     return reference
 
@@ -293,7 +298,7 @@ def _resolve_account_venue(request: AccountReplayRequest) -> tuple[Any, Path]:
     return rules, venue_path
 
 
-def _build_account_candidate(request: AccountReplayRequest) -> tuple[Any, Any, Any]:
+def _build_account_candidate(request: AccountReplayRequest) -> tuple[Any, Any, Any, str | None]:
     """Build the unlevered account-unit candidate and its assembled replay inputs."""
     from src.engine.account_sources import assemble_account_inputs
     from src.engine.backtest_evidence import StrategyReportPeriod
@@ -314,6 +319,7 @@ def _build_account_candidate(request: AccountReplayRequest) -> tuple[Any, Any, A
             data_root=request.data_root, memory_budget=request.memory_budget,
             execution_bound="OHLCV_IMMEDIATE_TAKER",
             ml_tilt_model_dir=request.ml_tilt_model_dir,
+            vol_aware_clip=request.vol_aware_clip,
         )
     except (DataIntegrityError, ValueError) as exc:
         raise AccountReplayError(f"invalid account replay request: {exc}") from exc
@@ -322,7 +328,8 @@ def _build_account_candidate(request: AccountReplayRequest) -> tuple[Any, Any, A
         parts = assemble_account_inputs(candidate, context)
     except (DataIntegrityError, ValueError, OSError) as exc:
         raise AccountReplayError(f"account replay failed: {exc}") from exc
-    return strategy_request.strategy, parts, context.ml_tilt_digest
+    overlay_digest = vol_aware_clip_digest(request.vol_aware_clip) if request.vol_aware_clip is not None else None
+    return strategy_request.strategy, parts, context.ml_tilt_digest, overlay_digest
 
 
 def build_account_replay_inputs(request: AccountReplayRequest) -> tuple[pd.DataFrame, AccountMarkPanels, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DatetimeIndex]:
@@ -378,6 +385,7 @@ def _replay_account_ledgers(request: AccountReplayRequest, parts: Any, rules: An
 
 def _reconcile_account_unit(
     request: AccountReplayRequest, strategy: Any, unit: Any, ml_tilt_digest: str | None = None,
+    risk_overlay_digest: str | None = None,
 ) -> dict[str, Any]:
     """Reconcile the unit ledger against the latest same-book canonical row."""
     unit_cagr, _, _ = _account_headlines(unit.daily_equity, ACCOUNT_UNIT_REFERENCE_CAPITAL)
@@ -387,7 +395,7 @@ def _reconcile_account_unit(
         reference = _latest_same_book_reference(
             index_path, execution=request.execution, strategy=strategy,
             evaluation_start=request.evaluation_start, evaluation_end=request.evaluation_end,
-            ml_tilt_digest=ml_tilt_digest,
+            ml_tilt_digest=ml_tilt_digest, risk_overlay_digest=risk_overlay_digest,
         )
         reconciliation = reconcile_unit_reference(reference, unit_cagr=unit_cagr, unit_mdd=unit_mdd)
         if reconciliation["status"] == "missing_reference":
@@ -440,7 +448,7 @@ def run_account_replay(request: AccountReplayRequest) -> AccountReplayReport:
     """
     validate_account_replay_request(request)
     rules, venue_path = _resolve_account_venue(request)
-    strategy, parts, ml_tilt_digest = _build_account_candidate(request)
+    strategy, parts, ml_tilt_digest, overlay_digest = _build_account_candidate(request)
     if request.expected_ml_tilt_digest is not None and ml_tilt_digest != request.expected_ml_tilt_digest:
         raise AccountReplayError("ml tilt models changed between the holdout journal and the account replay")
     from src.strategy.sizing import account_growth_policy
@@ -452,11 +460,11 @@ def run_account_replay(request: AccountReplayRequest) -> AccountReplayReport:
         assert request.fixed_exposure is not None
         policy = dataclasses.replace(growth_base, kind="fixed", exposure_max=request.fixed_exposure)
     unit, result, stress = _replay_account_ledgers(request, parts, rules, policy)
-    reconciliation = _reconcile_account_unit(request, strategy, unit, ml_tilt_digest)
+    reconciliation = _reconcile_account_unit(request, strategy, unit, ml_tilt_digest, overlay_digest)
     return _persist_account_run(
         request, strategy, policy, unit, result, reconciliation,
         stress=stress, rules_captured_at=rules.captured_at.isoformat(), venue_path=str(venue_path),
-        ml_tilt_digest=ml_tilt_digest,
+        ml_tilt_digest=ml_tilt_digest, risk_overlay_digest=overlay_digest,
     )
 
 

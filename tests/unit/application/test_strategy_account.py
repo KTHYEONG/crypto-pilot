@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from src.strategy.risk_overlays import VolAwareClipConfig
 from src.application.strategy_account import (
     strategy_execution_specs,
     reconcile_unit_reference,
@@ -582,3 +583,70 @@ def test_account_request_rejects_non_path_model_dir(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="ml_tilt_model_dir"):
         validate_account_replay_request(_account_request(tmp_path, ml_tilt_model_dir="models"))
+
+
+def test_account_reference_requires_same_overlay(tmp_path: Path) -> None:
+    """A canonical run without the vol clip is not a reference for an overlay replay, and vice versa."""
+    import json as _json
+
+    from src.application import strategy_account as app_mod
+    from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT
+
+    start = pd.Timestamp("2021-03-05", tz="UTC")
+    end = pd.Timestamp("2021-03-20", tz="UTC")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "result.json").write_text(_json.dumps({
+        "name_clip": FLOW_MOM_TOP20_ACCOUNT_UNIT.name_clip,
+        "exposure_multiplier": FLOW_MOM_TOP20_ACCOUNT_UNIT.exposure_multiplier,
+        "ml_tilt_digest": None,
+        "risk_overlay_digest": None,
+    }), encoding="utf-8")
+    index = tmp_path / "index.jsonl"
+    index.write_text(_json.dumps({
+        "kind": "mhs_frozen", "strategy_id": FLOW_MOM_TOP20_ACCOUNT_UNIT.strategy_id, "execution": "taker",
+        "evaluation_start": start.isoformat(), "evaluation_end": end.isoformat(), "run_dir": "run",
+    }) + "\n", encoding="utf-8")
+    kwargs = {"execution": "taker", "strategy": FLOW_MOM_TOP20_ACCOUNT_UNIT, "evaluation_start": start, "evaluation_end": end}
+    assert app_mod._latest_same_book_reference(index, **kwargs) is not None
+    assert app_mod._latest_same_book_reference(index, **kwargs, risk_overlay_digest="overlay-x") is None
+
+
+def test_account_overlay_threads_digest_and_matches_same_overlay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An overlay replay discloses its overlay digest and reconciles only against a run carrying that digest."""
+    import src.application.strategy_account as app_mod
+
+    _install_strategy_account_fakes(monkeypatch, tmp_path)
+    original = app_mod._build_account_candidate
+    monkeypatch.setattr(app_mod, "_build_account_candidate", lambda request: (*original(request)[:3], "overlay-x"))
+    index = _write_catalog_index(tmp_path, [])
+    unit_cagr = (105000.0 / 100000.0) ** (365.0 / 3.0) - 1.0
+    _write_same_book_reference(tmp_path, index, run_dir="runs/plain", base_cagr=unit_cagr, base_mdd=0.05)
+    report = run_account_replay(_account_request(tmp_path, vol_aware_clip=VolAwareClipConfig(sigma_ref_annual=3.0)))
+    assert report.payload["risk_overlay_digest"] == "overlay-x"
+    assert report.payload["reconciliation"]["status"] == "missing_reference"
+    _write_same_book_reference(tmp_path, index, run_dir="runs/overlay", base_cagr=unit_cagr, base_mdd=0.05, risk_overlay_digest="overlay-x")
+    report = run_account_replay(_account_request(tmp_path, vol_aware_clip=VolAwareClipConfig(sigma_ref_annual=3.0)))
+    assert report.payload["reconciliation"]["reference_canonical"]["run_dir"] == "runs/overlay"
+
+
+def test_account_payload_signal_digest_composite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An overlay replay persists the composite signal digest, distinct from the base digest it wraps."""
+    import src.application.strategy_account as app_mod
+    from src.strategy.risk_overlays import signal_digest_with_overlay
+
+    _install_strategy_account_fakes(monkeypatch, tmp_path)
+    original = app_mod._build_account_candidate
+    monkeypatch.setattr(
+        app_mod, "_build_account_candidate",
+        lambda request: (*original(request)[:3], "overlay-x" if request.vol_aware_clip is not None else None),
+    )
+    _write_catalog_index(tmp_path, [])
+    plain = run_account_replay(_account_request(tmp_path / "plain", runs_root=tmp_path / "plain" / "runs"))
+    base = plain.payload["signal_digest"]
+    overlay = run_account_replay(_account_request(
+        tmp_path / "overlay", runs_root=tmp_path / "overlay" / "runs",
+        vol_aware_clip=VolAwareClipConfig(sigma_ref_annual=3.0),
+    ))
+    assert overlay.payload["signal_digest"] != base
+    assert overlay.payload["signal_digest"] == signal_digest_with_overlay(base, "overlay-x")
