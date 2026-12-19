@@ -1,0 +1,11 @@
+[Unit]
+Description=crypto-pilot archive mirror restore drill (weekly, bounded disk, read-only against Drive)
+OnFailure=kca-alert@%n.service
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=%h/crypto-pilot/deploy/archive-mirror/drill.sh
+# Exit 75 is a deferred run (lock busy), not a failure.
+SuccessExitStatus=75
+TimeoutStartSec=2h

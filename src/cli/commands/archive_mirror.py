@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import random
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -159,13 +160,29 @@ def _run_restore(args: argparse.Namespace) -> None:
     _print_json({"path": str(restored.path), "sha256": restored.sha256})
 
 
+def _run_drill_plan(args: argparse.Namespace) -> None:
+    from src.market_data.mirror.drill import plan_drill
+
+    picks = plan_drill(
+        _root(args) / "index",
+        max_bytes=args.max_bytes,
+        per_group=args.per_group,
+        rng=random.Random(args.seed),  # noqa: S311 - drill sampling, not security
+        max_attempts=args.max_attempts,
+    )
+    if not picks:
+        raise SystemExit(1)
+    for pick in picks:
+        _print_json(dataclasses.asdict(pick))
+
+
 def _run_format_doc(_: argparse.Namespace) -> None:
     text = (Path(__file__).resolve().parents[2] / "market_data" / "mirror" / "FORMAT.md").read_text(encoding="utf-8")
     print(text, end="")  # noqa: T201
 
 
 def add_archive_mirror_commands(mirror_parser: argparse.ArgumentParser) -> None:
-    """Register the ``archive mirror`` subcommands: build, confirm, status, restore and format-doc."""
+    """Register the ``archive mirror`` subcommands: build, confirm, status, restore, drill-plan and format-doc."""
     from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS
 
     subparsers = mirror_parser.add_subparsers(dest="mirror_command", required=True)
@@ -202,6 +219,14 @@ def add_archive_mirror_commands(mirror_parser: argparse.ArgumentParser) -> None:
     restore.add_argument("--etag", type=str, default=None)
     restore.add_argument("--out", type=str, required=True)
     restore.set_defaults(handler=_run_restore)
+
+    drill_plan = subparsers.add_parser("drill-plan", help="Sample restore-drill sources as JSON lines (read-only)")
+    drill_plan.add_argument("--root", type=str, default=None)
+    drill_plan.add_argument("--max-bytes", type=int, required=True)
+    drill_plan.add_argument("--per-group", type=int, default=1)
+    drill_plan.add_argument("--max-attempts", type=int, default=50)
+    drill_plan.add_argument("--seed", type=int, default=None)
+    drill_plan.set_defaults(handler=_run_drill_plan)
 
     format_doc = subparsers.add_parser("format-doc", help="Print the mirror object format description")
     format_doc.set_defaults(handler=_run_format_doc)
