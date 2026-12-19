@@ -385,10 +385,10 @@ def test_source_module_size_budget() -> None:
         # Cycle phases stay co-located to preserve runtime module-global test seams;
         # explicit phase contracts add lines while reducing orchestration complexity.
         # spec 17: venue snapshot passthrough, disabled-collection audit, genesis alert.
-        "src/live/runner.py": 2149,  # ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
+        "src/live/runner.py": 2160,  # C2 run-manifest overlay/haircut/role keys; ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
-        "src/live/scheduler.py": 1129,  # IP-ban aware retry backoff; pre-release kline prefetch slots.
-        "src/live/alerting.py": 707,  # ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).
+        "src/live/scheduler.py": 1189,  # C2 follower refresh wait and shared-writer skips; IP-ban aware retry backoff; pre-release kline prefetch slots.
+        "src/live/alerting.py": 711,  # C2 follower run-id alert prefix and dedupe key; ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).
         # Shared post/unknown-submission primitives retain the executor lifecycle and contracts.
         "src/live/executor.py": 2237,  # flip close-leg gate, window budget, identity guard; paper tape-through fills.
         "src/live/tax_ledger.py": 1209,
@@ -422,13 +422,13 @@ def test_source_module_size_budget() -> None:
         # LiveSettings resolved path accessors (spec 20) stay on the settings model
         # so call-site default seams keep resolving lazily at call time.
         # spec 17: live modes skip run-scoped tax ledger derivation (account-scoped venue ledger).
-        "src/live/settings.py": 784,  # ML tilt model dir with mainnet refusal; exec depth readiness gate timeout; paper tape (incl. its own aggTrade stream URL) and release-latency settings.
+        "src/live/settings.py": 821,  # C2 follower role gate, vol-aware clip ref and Kelly haircut settings; ML tilt model dir with mainnet refusal; exec depth readiness gate timeout; paper tape (incl. its own aggTrade stream URL) and release-latency settings.
         # Drill transport-fault scenarios share one wire-record helper set; splitting would duplicate it.
         "src/live/testnet_drill/scenarios/transport_faults.py": 710,
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
-        "src/engine/strategy_backtest.py": 823,  # ML tilt 1h-native training source mode; snapshot feature import.
+        "src/engine/strategy_backtest.py": 841,  # research vol-aware clip overlay request field and digest; ML tilt 1h-native training source mode; snapshot feature import.
         # ML tilt (C1): strategy/account --ml-tilt-models and the ml-train command.
-        "src/cli/commands/backtest.py": 830,  # ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit; trainer import outside release-digested ml_tilt.py.
+        "src/cli/commands/backtest.py": 865,  # --vol-aware-clip-ref / --kelly-mean-haircut flags and overlay holdout-look digest; ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit; trainer import outside release-digested ml_tilt.py.
     }
     measured = {
         str(path): len(path.read_text(encoding="utf-8").splitlines())
@@ -500,8 +500,8 @@ def test_no_function_exceeds_length_budget() -> None:
     frozen = {
         "src/live/runner.py::run_shadow_cycle": 434,  # exec depth readiness gate wiring; paper tape feed and latency audit.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
-        "src/live/scheduler.py::run_daemon": 370,  # pre-release prefetch slot loop; ML tilt staged boundary alert loop (+4 lines over the retrain-due block).
-        "src/live/strategy_signal.py::run_strategy_signal_step": 330,  # ML tilt warm-up panel and boundary report; next-boundary trainable_from (+4 lines); phase timing line (+5 lines).
+        "src/live/scheduler.py::run_daemon": 371,  # follower prune resolution (+1 line); pre-release prefetch slot loop; ML tilt staged boundary alert loop (+4 lines over the retrain-due block).
+        "src/live/strategy_signal.py::run_strategy_signal_step": 339,  # C2 vol-aware clip and Kelly haircut policy (+9 lines); ML tilt warm-up panel and boundary report; next-boundary trainable_from (+4 lines); phase timing line (+5 lines).
         "src/engine/account_ledger.py::replay_account": 282,
         "src/lab/mhs/evaluation/windows.py::_book_outcome": 368,
         "src/engine/execution/window_stream.py::_iter_mhs_execution_windows": 382,

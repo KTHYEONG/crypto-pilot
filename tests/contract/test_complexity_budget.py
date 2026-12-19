@@ -14,7 +14,7 @@ _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 
 COMPLEXITY_CEILINGS: Final[dict[str, int]] = {
     # ML tilt (C1): digest-match guards on the research and account replay paths.
-    "src/application/strategy_account.py::_latest_same_book_reference": 16,
+    "src/application/strategy_account.py::_latest_same_book_reference": 17,  # risk overlay digest must match the reference run.
     "src/cli/commands/backtest.py::run_account_replay_command": 16,
     "src/cli/commands/backtest.py::run_strategy_backtest_command": 21,
     "src/application/ops/gdrive_cleanup.py::build_cleanup_plan": 30,
@@ -28,7 +28,7 @@ COMPLEXITY_CEILINGS: Final[dict[str, int]] = {
     "src/live/executor.py::_poll_or_post": 41,
     "src/live/executor.py::execute_intents": 20,
     "src/live/strategy_book.py::unit_proxy_returns": 22,
-    "src/live/strategy_signal.py::run_strategy_signal_step": 39,  # ML tilt warm-up and boundary status.
+    "src/live/strategy_signal.py::run_strategy_signal_step": 40,  # C2 Kelly haircut policy override; ML tilt warm-up and boundary status.
     "src/live/funding_backfill.py::compute_funding_backfill": 20,
     "src/live/ledger.py::load_ledger": 25,
     "src/live/microstructure.py::fetch_book_quotes": 16,
@@ -71,7 +71,7 @@ COMPLEXITY_CEILINGS: Final[dict[str, int]] = {
     "src/engine/execution/ledger.py::simulated_inventory_ledger": 24,
     "src/engine/execution/microstructure.py::peg_chase_partial_schedule": 19,
     "src/engine/execution/window_stream.py::_iter_mhs_execution_windows": 38,
-    "src/engine/strategy_backtest.py::__post_init__": 19,  # ML tilt model-dir validation.
+    "src/engine/strategy_backtest.py::__post_init__": 20,  # vol-aware clip config type check; ML tilt model-dir validation.
     "src/engine/backtest_windows.py::validated_backtest_windows": 21,
     "src/evaluation/exposure.py::solve_log_growth_exposure": 18,
     "src/core/panel.py::load_base_panel": 21,
