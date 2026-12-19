@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import shutil
 import sys
 from datetime import UTC, datetime
@@ -72,6 +73,14 @@ def _run_artifact_seal(args: argparse.Namespace) -> None:
         raise SystemExit(rc)
 
 
+def _prove_worker_count(text: str) -> int:
+    value = int(text)
+    limit = os.cpu_count() or 1
+    if not 1 <= value <= limit:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {limit}: {value}")
+    return value
+
+
 def _run_mirrored_raw_prove_trades(args: argparse.Namespace) -> None:
     from src.application.ops.mirrored_raw_cleanup import (
         CLEANUP_MIRROR_REMOTE_ROOT,
@@ -89,6 +98,7 @@ def _run_mirrored_raw_prove_trades(args: argparse.Namespace) -> None:
         remote_root=CLEANUP_REMOTE_ROOT,
         mirror_remote_root=CLEANUP_MIRROR_REMOTE_ROOT,
         rclone=args.rclone,
+        workers=args.workers,
     )
     equal = sum(1 for proof in proofs if proof.equal)
     print(f"[DATA] prove-trades files={len(proofs)} equal={equal} unequal={len(proofs) - equal}")  # noqa: T201
@@ -223,6 +233,9 @@ def add_ops_commands(parser: argparse.ArgumentParser) -> None:
     prove.add_argument("--work-dir", type=Path, required=True)
     prove.add_argument("--ledger", type=Path, required=True)
     prove.add_argument("--rclone", default=shutil.which("rclone") or "rclone")
+    prove.add_argument(
+        "--workers", type=_prove_worker_count, default=1, help="Aggtrades files proved concurrently (1 to CPU count)"
+    )
     prove.set_defaults(handler=_run_mirrored_raw_prove_trades)
     plan = raw_sub.add_parser("plan", help="Write a deletion manifest; deletes nothing")
     plan.add_argument("--mirror-index", type=Path, required=True)

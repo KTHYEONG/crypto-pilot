@@ -170,6 +170,13 @@ def iter_agg_trade_csv_batches(path: Path, *, block_bytes: int = AGG_STREAM_BLOC
     yield from _agg_batches(lambda: path.open("rb"), block_bytes=block_bytes)
 
 
+def iter_agg_trade_stream_batches(
+    open_stream: Callable[[], IO[bytes]], *, block_bytes: int = AGG_STREAM_BLOCK_BYTES
+) -> Iterator[pa.RecordBatch]:
+    """Typed aggTrades record batches of a re-openable CSV byte stream; ``open_stream`` is called twice."""
+    yield from _agg_batches(open_stream, block_bytes=block_bytes)
+
+
 def _agg_batches(open_csv: Callable[[], IO[bytes]], *, block_bytes: int) -> Iterator[pa.RecordBatch]:
     with open_csv() as handle:
         named = _has_header(handle)

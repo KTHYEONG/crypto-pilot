@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,9 +9,9 @@ import pytest
 
 from src.common.errors import DataIntegrityError
 from src.market_data.mirror import build as build_mod
-from src.market_data.mirror.confirm import confirm_uploads, parse_remote_listing, restore_source
+from src.market_data.mirror.confirm import confirm_uploads, iter_restored_csv, parse_remote_listing, restore_source
 from src.market_data.mirror.config import MirrorConfig
-from src.market_data.mirror.index import load_index, sidecar_path
+from src.market_data.mirror.index import load_index, sidecar_path, write_sidecar
 from tests.unit.market_data.mirror.conftest import FakeVision, md5_hex, zip_of
 
 NOW = datetime(2024, 3, 2, 12, tzinfo=UTC)
@@ -163,3 +164,56 @@ def test_restore_rejects_unknown_key(fake_vision: FakeVision, tmp_path: Path) ->
             "unknown-key",
             tmp_path / "x.csv",
         )
+
+
+def _columnar_fixture(fake_vision: FakeVision, tmp_path: Path):  # type: ignore[no-untyped-def]
+    config = _outbox_pairs(fake_vision, tmp_path / "m")
+    columnar = _pick(config, "columnar")
+    sidecar = sidecar_path(config.outbox_index_dir, columnar.object_path)
+    obj = config.outbox_objects_dir / columnar.object_path[len("objects/") :]
+    return columnar, sidecar, obj
+
+
+def test_stream_equals_restore_bytes(fake_vision: FakeVision, tmp_path: Path) -> None:
+    columnar, sidecar, obj = _columnar_fixture(fake_vision, tmp_path)
+    key = columnar.sources[0].key
+    out = tmp_path / "out.csv"
+    restore_source(sidecar, obj, key, out)
+
+    assert b"".join(iter_restored_csv(sidecar, obj, key)) == out.read_bytes()
+
+
+def test_stream_checksum_mismatch_raises_at_end(fake_vision: FakeVision, tmp_path: Path) -> None:
+    columnar, _, obj = _columnar_fixture(fake_vision, tmp_path)
+    record = columnar.sources[0]
+    tampered = dataclasses.replace(
+        columnar,
+        sources=(dataclasses.replace(record, layout=dataclasses.replace(record.layout, csv_sha256="0" * 64)),),  # type: ignore[type-var]
+    )
+    tampered_file = tmp_path / "tampered.json.zst"
+    write_sidecar(tampered_file, tampered)
+
+    stream = iter_restored_csv(tampered_file, obj, record.key)
+    assert next(stream)
+    with pytest.raises(DataIntegrityError, match="rebuilt csv differs"):
+        list(stream)
+
+
+def test_stream_rejects_bad_object_before_first_chunk(fake_vision: FakeVision, tmp_path: Path) -> None:
+    columnar, sidecar, obj = _columnar_fixture(fake_vision, tmp_path)
+    corrupted = bytearray(obj.read_bytes())
+    corrupted[-1] ^= 0xFF
+    obj.write_bytes(bytes(corrupted))
+
+    with pytest.raises(DataIntegrityError, match="object sha256 differs"):
+        next(iter_restored_csv(sidecar, obj, columnar.sources[0].key))
+
+
+def test_stream_rejects_verbatim(fake_vision: FakeVision, tmp_path: Path) -> None:
+    config = _outbox_pairs(fake_vision, tmp_path / "m")
+    verbatim = _pick(config, "verbatim")
+    sidecar = sidecar_path(config.outbox_index_dir, verbatim.object_path)
+    obj = config.outbox_objects_dir / verbatim.object_path[len("objects/") :]
+
+    with pytest.raises(ValueError, match="verbatim"):
+        next(iter_restored_csv(sidecar, obj, verbatim.sources[0].key))

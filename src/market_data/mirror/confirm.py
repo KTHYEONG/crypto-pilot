@@ -3,16 +3,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from src.common.errors import DataIntegrityError
-from src.market_data.mirror.codec import SourceLayout, iter_source_csv
-from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS, MirrorDataset
-from src.market_data.mirror.index import Sidecar, read_sidecar, sidecar_path
+from src.market_data.mirror.codec import iter_source_csv
+from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS
+from src.market_data.mirror.index import Sidecar, SourceRecord, read_sidecar, sidecar_path
 from src.market_data.mirror.packing import file_digests
 from src.market_data.mirror.status import update_status
 
@@ -130,10 +130,9 @@ def _drop_objects_already_committed(root: Path, by_path: dict[str, RemoteEntry])
             obj.unlink()
 
 
-def restore_source(
-    sidecar_file: Path, object_file: Path, key: str, out: Path, *, etag: str | None = None
-) -> RestoredSource:
-    """Rebuild one source (columnar CSV or verbatim zip) from its object, verifying every checksum before replacing ``out``."""
+def _validated_record(
+    sidecar_file: Path, object_file: Path, key: str, etag: str | None
+) -> tuple[Sidecar, SourceRecord]:
     sidecar = read_sidecar(sidecar_file)
     _, object_sha = file_digests(object_file)
     if object_sha != sidecar.object_sha256:
@@ -143,21 +142,52 @@ def restore_source(
         raise ValueError(f"key {key} not found in sidecar")
     if len({record.etag for record in matches}) > 1:
         raise ValueError(f"key {key} has several ETags; pass etag")
-    record = matches[0]
+    return sidecar, matches[0]
+
+
+def _columnar_chunks(sidecar: Sidecar, record: SourceRecord, object_file: Path) -> Iterator[bytes]:
+    assert record.layout is not None
+    layout = record.layout
+    sha = hashlib.sha256()
+    size = 0
+    for chunk in iter_source_csv(object_file, MIRROR_DATASET_SPECS[sidecar.dataset], record.source_index, layout):
+        sha.update(chunk)
+        size += len(chunk)
+        yield chunk
+    if sha.hexdigest() != layout.csv_sha256 or size != layout.csv_bytes:
+        raise DataIntegrityError(f"rebuilt csv differs from sidecar: {record.key}")
+
+
+def iter_restored_csv(
+    sidecar_file: Path, object_file: Path, key: str, *, etag: str | None = None
+) -> Iterator[bytes]:
+    """Exact CSV bytes of one columnar source; the checksum verdict arrives only once the stream is exhausted."""
+    sidecar, record = _validated_record(sidecar_file, object_file, key, etag)
+    if record.storage == "verbatim":
+        raise ValueError(f"key {key} is verbatim; verbatim sources are zips, not csv streams")
+    yield from _columnar_chunks(sidecar, record, object_file)
+
+
+def restore_source(
+    sidecar_file: Path, object_file: Path, key: str, out: Path, *, etag: str | None = None
+) -> RestoredSource:
+    """Rebuild one source (columnar CSV or verbatim zip) from its object, verifying every checksum before replacing ``out``."""
+    sidecar, record = _validated_record(sidecar_file, object_file, key, etag)
     tmp = out.with_name(out.name + ".tmp")
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
+        sha: str
         if record.storage == "verbatim":
-            digest = _copy_hashed(object_file, tmp)
-            if digest != record.zip_sha256:
+            sha = _copy_hashed(object_file, tmp)
+            if sha != record.zip_sha256:
                 raise DataIntegrityError(f"verbatim zip sha256 differs from sidecar: {key}")
-            sha = digest
         else:
-            assert record.layout is not None
-            layout = record.layout
-            sha, size = _write_csv(object_file, MIRROR_DATASET_SPECS[sidecar.dataset], record.source_index, layout, tmp)
-            if sha != layout.csv_sha256 or size != layout.csv_bytes:
-                raise DataIntegrityError(f"rebuilt csv differs from sidecar: {key}")
+            digest = hashlib.sha256()
+            with tmp.open("wb") as writer:
+                for chunk in _columnar_chunks(sidecar, record, object_file):
+                    digest.update(chunk)
+                    writer.write(chunk)
+            sha = digest.hexdigest()
         os.replace(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)
@@ -171,16 +201,3 @@ def _copy_hashed(src: Path, dst: Path) -> str:
             sha.update(chunk)
             writer.write(chunk)
     return sha.hexdigest()
-
-
-def _write_csv(
-    object_file: Path, dataset: MirrorDataset, source_index: int, layout: SourceLayout, dst: Path
-) -> tuple[str, int]:
-    sha = hashlib.sha256()
-    size = 0
-    with dst.open("wb") as writer:
-        for chunk in iter_source_csv(object_file, dataset, source_index, layout):
-            sha.update(chunk)
-            size += len(chunk)
-            writer.write(chunk)
-    return sha.hexdigest(), size

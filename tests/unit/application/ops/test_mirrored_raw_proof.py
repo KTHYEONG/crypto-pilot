@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import subprocess
+import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from src.application.ops import mirrored_raw_proof as proof_mod
 from src.application.ops.mirrored_raw_proof import (
     prove_trade_file,
     read_trade_ledger,
@@ -16,7 +20,7 @@ from src.common.errors import DataIntegrityError
 from src.market_data.mirror.codec import MirrorObjectWriter, encode_source, inspect_csv
 from src.market_data.mirror.confirm import RemoteEntry
 from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS
-from src.market_data.mirror.index import Sidecar, SourceRecord, iter_index, sidecar_path, write_sidecar
+from src.market_data.mirror.index import Sidecar, SourceRecord, iter_index, read_sidecar, sidecar_path, write_sidecar
 from src.market_data.mirror.packing import file_digests
 from src.market_data.public_archive.fetch import iter_agg_trade_csv_batches
 from src.market_data.public_archive.store import write_raw_agg_trades
@@ -301,3 +305,236 @@ def test_both_monthly_and_daily_uses_monthly_only(tmp_path: Path) -> None:
     assert result.equal is True
     assert result.reason is None
     assert len(result.mirror_objects) == 1
+
+
+def _tamper_csv_checksum(mirror: Path, object_path: str) -> None:
+    index_file = sidecar_path(mirror / "index", object_path)
+    sidecar = read_sidecar(index_file)
+    record = sidecar.sources[0]
+    layout = dataclasses.replace(record.layout, csv_sha256="0" * 64)  # type: ignore[type-var]
+    write_sidecar(index_file, dataclasses.replace(sidecar, sources=(dataclasses.replace(record, layout=layout),)))
+
+
+def test_proof_writes_no_restored_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    csv = _csv(_month_times())
+    mirror = tmp_path / "mirror"
+    _mirror_object(mirror, month="2024-01", sources=[("k1", "e1", "2024-01", "BTCUSDT", csv)])
+    old = _old_file(tmp_path, csv)
+
+    def no_restore(*_: object, **__: object) -> None:
+        raise AssertionError("columnar source must stream, not restore to a file")
+
+    monkeypatch.setattr(proof_mod, "restore_source", no_restore)
+    proof = prove_trade_file(old, "aggTrades/BTCUSDT/202401.parquet", _sidecars(mirror), _fetch(mirror), tmp_path / "w")
+
+    assert proof.equal is True
+    assert not list((tmp_path / "w").rglob("*.csv"))
+
+
+def test_content_differs_still_verifies_checksum(tmp_path: Path) -> None:
+    mirror = tmp_path / "mirror"
+    sidecar = _mirror_object(mirror, month="2024-01", sources=[("k1", "e1", "2024-01", "BTCUSDT", _csv(_month_times()))])
+    _tamper_csv_checksum(mirror, sidecar.object_path)
+    old = _old_file(tmp_path, _csv(_month_times(), price="200.0"))
+
+    with pytest.raises(DataIntegrityError, match="rebuilt csv differs"):
+        prove_trade_file(old, "aggTrades/BTCUSDT/202401.parquet", _sidecars(mirror), _fetch(mirror), tmp_path / "w")
+
+
+class _SymbolRclone:
+    """Module-level so worker processes can unpickle it; serves copyto from a map and fails chosen remote paths."""
+
+    def __init__(self, files: dict[str, Path], fail: frozenset[str] = frozenset(), work_dir: Path | None = None, limit: int = 0) -> None:
+        self.files = files
+        self.fail = fail
+        self.work_dir = work_dir
+        self.limit = limit
+
+    def __call__(self, argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        if self.work_dir is not None and self.limit and len(list(self.work_dir.glob("file_*"))) > self.limit:
+            raise AssertionError("more scratch dirs in flight than workers")
+        if argv[2] in self.fail:
+            return subprocess.CompletedProcess(argv, 1, "", "injected download failure")
+        Path(argv[3]).parent.mkdir(parents=True, exist_ok=True)
+        Path(argv[3]).write_bytes(self.files[argv[2]].read_bytes())
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT")
+
+
+def _multi_symbol_setup(tmp_path: Path):  # type: ignore[no-untyped-def]
+    mirror = tmp_path / "mirror"
+    csv = _csv(_month_times())
+    sidecar = _mirror_object(
+        mirror, month="2024-01", sources=[(f"k-{symbol}", f"e-{symbol}", "2024-01", symbol, csv) for symbol in SYMBOLS]
+    )
+    files: dict[str, Path] = {f"fake:mirror/{sidecar.object_path}": mirror / sidecar.object_path}
+    entries: list[RemoteEntry] = []
+    for symbol in SYMBOLS:
+        old_local = _old_file(tmp_path, csv, name=f"old_{symbol}.parquet")
+        files[f"fake:old/aggTrades/{symbol}/202401.parquet"] = old_local
+        entries.append(
+            RemoteEntry(path=f"aggTrades/{symbol}/202401.parquet", size=old_local.stat().st_size, md5=file_digests(old_local)[0])
+        )
+    return mirror, files, tuple(entries)
+
+
+def _run(entries, mirror, files, tmp_path: Path, *, ledger: Path, workers: int, runner=None):  # type: ignore[no-untyped-def]
+    return run_trade_proofs(
+        entries,
+        mirror / "index",
+        work_dir=tmp_path / f"work_{ledger.stem}",
+        ledger=ledger,
+        remote_root="fake:old",
+        mirror_remote_root="fake:mirror",
+        rclone="rclone",
+        runner=runner or _SymbolRclone(files),
+        workers=workers,
+    )
+
+
+def test_parallel_matches_sequential(tmp_path: Path) -> None:
+    mirror, files, entries = _multi_symbol_setup(tmp_path)
+    sequential = _run(entries, mirror, files, tmp_path, ledger=tmp_path / "seq.jsonl", workers=1)
+    parallel = _run(entries, mirror, files, tmp_path, ledger=tmp_path / "par.jsonl", workers=3)
+
+    assert parallel == sequential
+    assert all(proof.equal for proof in parallel)
+    assert read_trade_ledger(tmp_path / "par.jsonl") == read_trade_ledger(tmp_path / "seq.jsonl")
+
+
+def test_parallel_failure_keeps_finished_and_raises(tmp_path: Path) -> None:
+    mirror, files, entries = _multi_symbol_setup(tmp_path)
+    ledger = tmp_path / "ledger.jsonl"
+    failing = _SymbolRclone(files, fail=frozenset({"fake:old/aggTrades/BTCUSDT/202401.parquet"}))
+
+    with pytest.raises(RuntimeError, match="injected download failure"):
+        _run(entries[:2], mirror, files, tmp_path, ledger=ledger, workers=2, runner=failing)
+    recorded = read_trade_ledger(ledger)
+    assert "aggTrades/ETHUSDT/202401.parquet" in recorded
+    assert "aggTrades/BTCUSDT/202401.parquet" not in recorded
+
+    rerun = _run(entries[:2], mirror, files, tmp_path, ledger=ledger, workers=2)
+    assert all(proof.equal for proof in rerun)
+    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_parallel_bounds_in_flight(tmp_path: Path) -> None:
+    mirror, files, entries = _multi_symbol_setup(tmp_path)
+    work = tmp_path / "work_bounded"
+    bounded = _SymbolRclone(files, work_dir=work, limit=2)
+
+    proofs = run_trade_proofs(
+        entries,
+        mirror / "index",
+        work_dir=work,
+        ledger=tmp_path / "bounded.jsonl",
+        remote_root="fake:old",
+        mirror_remote_root="fake:mirror",
+        rclone="rclone",
+        runner=bounded,
+        workers=2,
+    )
+    assert len(proofs) == len(SYMBOLS)
+    assert all(proof.equal for proof in proofs)
+
+
+def _verbatim_mirror_object(root: Path, *, csv: bytes, symbol: str) -> Sidecar:
+    """Verbatim mirror object: the original zip stored as-is, with its zip sha256 in the record."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(f"{symbol}-aggTrades-2024-01.csv", csv)
+    zip_bytes = buffer.getvalue()
+    object_path = f"objects/aggTrades/2024-01/2024-01-1-verbatim{hashlib.sha256(zip_bytes).hexdigest()[:8]}.zip"
+    target = root / object_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(zip_bytes)
+    md5, sha = file_digests(target)
+    record = SourceRecord(
+        key=f"k-{symbol}",
+        etag="e1",
+        zip_sha256=hashlib.sha256(zip_bytes).hexdigest(),
+        symbol=symbol,
+        period="2024-01",
+        source_index=0,
+        storage="verbatim",
+        layout=None,
+    )
+    sidecar = Sidecar(
+        format_version=1,
+        dataset="aggTrades",
+        month="2024-01",
+        object_path=object_path,
+        object_bytes=target.stat().st_size,
+        object_md5=md5,
+        object_sha256=sha,
+        created_at="2024-02-01T00:00:00+00:00",
+        sources=(record,),
+    )
+    write_sidecar(sidecar_path(root / "index", object_path), sidecar)
+    return sidecar
+
+
+def test_verbatim_source_proves_through_zip(tmp_path: Path) -> None:
+    csv = _csv(_month_times())
+    mirror = tmp_path / "mirror"
+    _verbatim_mirror_object(mirror, csv=csv, symbol="BTCUSDT")
+    old = _old_file(tmp_path, csv)
+
+    proof = prove_trade_file(old, "aggTrades/BTCUSDT/202401.parquet", _sidecars(mirror), _fetch(mirror), tmp_path / "w")
+
+    assert proof.equal is True
+    assert not list((tmp_path / "w").iterdir())
+
+
+def test_drain_reads_rest_of_stream() -> None:
+    consumed: list[bytes] = []
+
+    def chunks() -> Iterator[bytes]:
+        for chunk in (b"a" * 10, b"b" * 10):
+            consumed.append(chunk)
+            yield chunk
+
+    stream = io.BufferedReader(proof_mod._ChunkStream(chunks()))
+    proof_mod._drain([stream])
+
+    assert consumed == [b"a" * 10, b"b" * 10]
+    assert stream.read() == b""
+
+
+def test_drain_surfaces_checksum_error_at_end() -> None:
+    def chunks() -> Iterator[bytes]:
+        yield b"a" * 10
+        raise DataIntegrityError("rebuilt csv differs from sidecar: k")
+
+    stream = io.BufferedReader(proof_mod._ChunkStream(chunks()))
+    with pytest.raises(DataIntegrityError, match="rebuilt csv differs"):
+        proof_mod._drain([stream])
+
+
+def test_stale_scratch_dir_is_replaced(tmp_path: Path) -> None:
+    csv = _csv(_month_times())
+    mirror, files, entry = _remote_setup(tmp_path, csv)
+    work = tmp_path / "work"
+    (work / "file_1").mkdir(parents=True)
+    (work / "file_1" / "stale.parquet").write_bytes(b"x")
+
+    proofs = run_trade_proofs(
+        (entry,),
+        mirror / "index",
+        work_dir=work,
+        ledger=tmp_path / "ledger.jsonl",
+        remote_root="fake:old",
+        mirror_remote_root="fake:mirror",
+        rclone="rclone",
+        runner=_SymbolRclone(files),
+    )
+    assert proofs[0].equal is True
+
+
+def test_zero_workers_is_rejected(tmp_path: Path) -> None:
+    csv = _csv(_month_times())
+    mirror, files, entry = _remote_setup(tmp_path, csv)
+    with pytest.raises(ValueError, match="workers must be at least 1"):
+        _run((entry,), mirror, files, tmp_path, ledger=tmp_path / "l.jsonl", workers=0)

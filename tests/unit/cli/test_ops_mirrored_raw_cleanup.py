@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -95,3 +96,31 @@ def test_apply_wiring_passes_manifest_and_hash(tmp_path: Path, monkeypatch: pyte
 
     assert seen == {"manifest_path": tmp_path / "m.json", "expected_sha256": "ab" * 32, "rclone": "rclone"}
     assert "[DATA] apply already_deleted=0 deleted=2 kept=3" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["0", "-1", str((os.cpu_count() or 1) + 1)])
+def test_prove_trades_workers_out_of_range_is_rejected(tmp_path: Path, value: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        build_root_parser().parse_args(
+            [
+                "ops", "mirrored-raw-cleanup", "prove-trades",
+                "--mirror-index", str(tmp_path / "index"),
+                "--work-dir", str(tmp_path / "work"),
+                "--ledger", str(tmp_path / "ledger.jsonl"),
+                "--workers", value,
+            ]
+        )
+    assert exc.value.code == 2
+
+
+def test_prove_trades_workers_accepts_cpu_count_bound(tmp_path: Path) -> None:
+    args = build_root_parser().parse_args(
+        [
+            "ops", "mirrored-raw-cleanup", "prove-trades",
+            "--mirror-index", str(tmp_path / "index"),
+            "--work-dir", str(tmp_path / "work"),
+            "--ledger", str(tmp_path / "ledger.jsonl"),
+            "--workers", "1",
+        ]
+    )
+    assert args.workers == 1

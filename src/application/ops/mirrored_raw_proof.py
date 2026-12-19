@@ -6,25 +6,29 @@ is only provable by comparing rows. Every verdict is recorded as one JSON line i
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import multiprocessing
 import re
 import shutil
 import subprocess
 import zipfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO, Any, cast
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.common.errors import DataIntegrityError
-from src.market_data.mirror.confirm import RemoteEntry, restore_source
+from src.market_data.mirror.confirm import RemoteEntry, iter_restored_csv, restore_source
 from src.market_data.mirror.index import Sidecar, SourceRecord, iter_index, write_sidecar
 from src.market_data.mirror.packing import file_digests
-from src.market_data.public_archive.fetch import iter_agg_trade_csv_batches
+from src.market_data.public_archive.fetch import iter_agg_trade_csv_batches, iter_agg_trade_stream_batches
 from src.market_data.public_archive.store import verify_raw_agg_trades
 
 logger = logging.getLogger("MirroredRawProof")
@@ -94,6 +98,47 @@ def _extract_single_csv(zip_path: Path, csv_path: Path) -> None:
             shutil.copyfileobj(source, target, _ZIP_COPY_BYTES)
 
 
+class _ChunkStream(io.RawIOBase):
+    """Read-only byte view over restored CSV chunks; reads fill the buffer unless the stream ends."""
+
+    def __init__(self, chunks: Iterator[bytes]) -> None:
+        super().__init__()
+        self._chunks = chunks
+        self._pending = memoryview(b"")
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        view = memoryview(buffer).cast("B")
+        filled = 0
+        while filled < len(view):
+            if not self._pending:
+                chunk = next(self._chunks, None)
+                if not chunk:
+                    break
+                self._pending = memoryview(chunk)
+            take = min(len(view) - filled, len(self._pending))
+            view[filled : filled + take] = self._pending[:take]
+            self._pending = self._pending[take:]
+            filled += take
+        return filled
+
+    def close(self) -> None:
+        if isinstance(self._chunks, Generator):
+            self._chunks.close()
+        super().close()
+
+
+def _drain(streams: Sequence[IO[bytes]]) -> None:
+    """Read every open restored stream to its end so each one's checksum verdict is reached."""
+    for stream in streams:
+        if stream.closed:
+            continue
+        while stream.read(_ZIP_COPY_BYTES):
+            pass
+
+
 def _mirror_batches(
     selected: Sequence[tuple[Sidecar, SourceRecord]],
     days: frozenset[int],
@@ -101,7 +146,8 @@ def _mirror_batches(
     fetch_object: Callable[[Sidecar], Path],
     work_dir: Path,
     errors: list[BaseException],
-) -> Iterator[pa.RecordBatch]:
+    opened: list[IO[bytes]],
+) -> Generator[pa.RecordBatch, None, None]:
     """Restored mirror rows of the wanted days, in source order; checksum and restore errors are recorded."""
     day_set = np.array(sorted(days), dtype=np.int64)
     try:
@@ -109,14 +155,18 @@ def _mirror_batches(
             sidecar_file = work_dir / "sidecar.json.zst"
             write_sidecar(sidecar_file, sidecar)
             object_file = fetch_object(sidecar)
-            restored = work_dir / f"restored_{index}.{'zip' if record.storage == 'verbatim' else 'csv'}"
+            restored = work_dir / f"restored_{index}.zip"
+            csv_file = work_dir / f"restored_{index}.csv"
             try:
-                restore_source(sidecar_file, object_file, record.key, restored, etag=record.etag)
-                csv_file = restored
                 if record.storage == "verbatim":
-                    csv_file = work_dir / f"restored_{index}.csv"
+                    restore_source(sidecar_file, object_file, record.key, restored, etag=record.etag)
                     _extract_single_csv(restored, csv_file)
-                for batch in iter_agg_trade_csv_batches(csv_file):
+                    source_batches = iter_agg_trade_csv_batches(csv_file)
+                else:
+                    source_batches = iter_agg_trade_stream_batches(
+                        _restored_opener(sidecar_file, object_file, record.key, record.etag, opened)
+                    )
+                for batch in source_batches:
                     column = batch.column("transact_time")
                     if column.null_count:
                         raise DataIntegrityError(f"null transact_time in mirror source {record.key}")
@@ -128,14 +178,29 @@ def _mirror_batches(
                     kept = batch.filter(pa.array(mask))
                     if kept.num_rows:
                         yield kept
-                csv_file.unlink(missing_ok=True)
             finally:
                 restored.unlink(missing_ok=True)
-                (work_dir / f"restored_{index}.csv").unlink(missing_ok=True)
+                csv_file.unlink(missing_ok=True)
                 sidecar_file.unlink(missing_ok=True)
     except BaseException as exc:
         errors.append(exc)
         raise
+
+
+def _restored_opener(
+    sidecar_file: Path,
+    object_file: Path,
+    key: str,
+    etag: str | None,
+    opened: list[IO[bytes]],
+) -> Callable[[], IO[bytes]]:
+    def open_stream() -> IO[bytes]:
+        raw = _ChunkStream(iter_restored_csv(sidecar_file, object_file, key, etag=etag))
+        stream = cast(IO[bytes], io.BufferedReader(raw))
+        opened.append(stream)
+        return stream
+
+    return open_stream
 
 
 def prove_trade_file(
@@ -165,14 +230,20 @@ def prove_trade_file(
     days = _utc_days(old_file)
     seen_days: set[int] = set()
     errors: list[BaseException] = []
+    opened: list[IO[bytes]] = []
     work_dir.mkdir(parents=True, exist_ok=True)
-    batches = _mirror_batches(selected, days, seen_days, fetch_object, work_dir, errors)
+    batches = _mirror_batches(selected, days, seen_days, fetch_object, work_dir, errors, opened)
     try:
-        verify_raw_agg_trades(old_file, batches)
-    except DataIntegrityError as exc:
-        if errors:
-            raise errors[0] from exc
-        return TradeProof(equal=False, reason="content_differs", **base)
+        try:
+            verify_raw_agg_trades(old_file, batches)
+        except DataIntegrityError as exc:
+            if errors:
+                raise errors[0] from exc
+            _drain(opened)
+            return TradeProof(equal=False, reason="content_differs", **base)
+        _drain(opened)
+    finally:
+        batches.close()
     if not days <= seen_days:  # pragma: no cover - verify_raw_agg_trades already rejects an unmatched old day
         return TradeProof(equal=False, reason="content_differs", **base)
     return TradeProof(equal=True, reason=None, **base)
@@ -249,6 +320,37 @@ def _object_fetcher(
     return fetch
 
 
+def _prove_listed_file(
+    entry: RemoteEntry,
+    number: int,
+    sidecars: Sequence[Sidecar],
+    *,
+    work_dir: Path,
+    remote_root: str,
+    mirror_remote_root: str,
+    rclone: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> TradeProof:
+    scratch = work_dir / f"file_{number}"
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    scratch.mkdir(parents=True)
+    try:
+        old_local = scratch / "old.parquet"
+        _rclone_copyto(rclone, f"{remote_root}/{entry.path}", old_local, runner)
+        if old_local.stat().st_size != entry.size or _md5_of(old_local) != entry.md5:
+            raise DataIntegrityError(f"downloaded aggTrades file differs from listing: {entry.path}")
+        return prove_trade_file(
+            old_local,
+            entry.path,
+            sidecars,
+            _object_fetcher(scratch / "objects", mirror_remote_root, rclone, runner),
+            scratch / "proof",
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def run_trade_proofs(
     old_files: Sequence[RemoteEntry],
     mirror_index: Path,
@@ -259,12 +361,15 @@ def run_trade_proofs(
     mirror_remote_root: str,
     rclone: str,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    workers: int = 1,
 ) -> tuple[TradeProof, ...]:
-    """Prove every listed aggTrades file (one symbol-month at a time) and append verdicts to ``ledger``.
+    """Prove every listed aggTrades file (``workers`` files in flight) and append verdicts to ``ledger``.
 
     Only downloads run remotely (``rclone copyto``). Ledger entries with the same ``old_md5`` are reused.
-    Returns the proof of every listed aggTrades file, reused or new.
+    Returns the proof of every listed aggTrades file, reused or new, sorted by path.
     """
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1: {workers}")
     recorded = read_trade_ledger(ledger)
     sidecars = tuple(iter_index(mirror_index, TRADE_DATASET))
     by_symbol: dict[str, list[Sidecar]] = {}
@@ -276,37 +381,33 @@ def run_trade_proofs(
         (entry for entry in old_files if TRADE_PATH_PATTERN.fullmatch(entry.path)),
         key=lambda entry: entry.path,
     )
-    proofs: list[TradeProof] = []
+    results: dict[str, TradeProof] = {}
+    jobs: list[tuple[int, RemoteEntry, list[Sidecar]]] = []
     for number, entry in enumerate(targets, start=1):
         if entry.md5 is None:
             raise DataIntegrityError(f"aggTrades file without md5: {entry.path}")
         previous = recorded.get(entry.path)
         if previous is not None and previous.old_md5 == entry.md5:
-            proofs.append(previous)
+            results[entry.path] = previous
             continue
         symbol, _ = trade_path_parts(entry.path)
-        scratch = work_dir / f"file_{number}"
-        if scratch.exists():
-            shutil.rmtree(scratch)
-        scratch.mkdir(parents=True)
-        try:
-            old_local = scratch / "old.parquet"
-            _rclone_copyto(rclone, f"{remote_root}/{entry.path}", old_local, runner)
-            if old_local.stat().st_size != entry.size or _md5_of(old_local) != entry.md5:
-                raise DataIntegrityError(f"downloaded aggTrades file differs from listing: {entry.path}")
+        jobs.append((number, entry, by_symbol.get(symbol, [])))
 
-            proof = prove_trade_file(
-                old_local,
-                entry.path,
-                by_symbol.get(symbol, []),
-                _object_fetcher(scratch / "objects", mirror_remote_root, rclone, runner),
-                scratch / "proof",
-            )
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+    def prove(number: int, entry: RemoteEntry, file_sidecars: Sequence[Sidecar]) -> TradeProof:
+        return _prove_listed_file(
+            entry,
+            number,
+            file_sidecars,
+            work_dir=work_dir,
+            remote_root=remote_root,
+            mirror_remote_root=mirror_remote_root,
+            rclone=rclone,
+            runner=runner,
+        )
+
+    def record(number: int, proof: TradeProof) -> None:
         _append_ledger(ledger, proof)
-        recorded[proof.path] = proof
-        proofs.append(proof)
+        results[proof.path] = proof
         logger.info(
             "[DATA] prove-trades %d/%d path=%s equal=%s reason=%s rows=%d",
             number,
@@ -316,4 +417,63 @@ def run_trade_proofs(
             proof.reason,
             proof.rows,
         )
-    return tuple(proofs)
+
+    if workers == 1:
+        for number, entry, file_sidecars in jobs:
+            record(number, prove(number, entry, file_sidecars))
+    else:
+        _prove_in_pool(jobs, workers, work_dir, remote_root, mirror_remote_root, rclone, runner, record)
+    return tuple(sorted(results.values(), key=lambda proof: proof.path))
+
+
+def _prove_in_pool(
+    jobs: Sequence[tuple[int, RemoteEntry, list[Sidecar]]],
+    workers: int,
+    work_dir: Path,
+    remote_root: str,
+    mirror_remote_root: str,
+    rclone: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+    record: Callable[[int, TradeProof], None],
+) -> None:
+    """Run proofs in child processes; only the parent records. The first failure stops new submissions."""
+    queue = iter(jobs)
+    in_flight: dict[Future[TradeProof], int] = {}
+    first_error: BaseException | None = None
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+
+        def submit_next() -> None:
+            job = next(queue, None)
+            if job is None:
+                return
+            number, entry, file_sidecars = job
+            future = pool.submit(
+                _prove_listed_file,
+                entry,
+                number,
+                file_sidecars,
+                work_dir=work_dir,
+                remote_root=remote_root,
+                mirror_remote_root=mirror_remote_root,
+                rclone=rclone,
+                runner=runner,
+            )
+            in_flight[future] = number
+
+        for _ in range(workers):
+            submit_next()
+        while in_flight:
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in done:
+                number = in_flight.pop(future)
+                try:
+                    proof = future.result()
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                    continue
+                record(number, proof)
+                if first_error is None:
+                    submit_next()
+    if first_error is not None:
+        raise first_error
