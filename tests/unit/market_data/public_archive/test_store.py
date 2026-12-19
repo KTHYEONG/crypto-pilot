@@ -272,7 +272,7 @@ def _raw_zip(body: str) -> bytes:
     return buffer.getvalue()
 
 
-def test_raw_partition_paths_and_rejections(tmp_path: Path) -> None:
+def test_raw_partition_paths_and_rejections(tmp_path: Path, dormant_raw_tier) -> None:
     from src.market_data.public_archive import store as store_mod
 
     assert store_mod.raw_partition_path(tmp_path, "aggTrades", "BTCUSDT", "202401") == (
@@ -385,7 +385,7 @@ def test_coverage_rows_backward_compatible(tmp_path: Path) -> None:
     assert reloaded.raw_sha256_content == "b" * 64
 
 
-def test_sealed_raw_partition_when_absent(tmp_path: Path) -> None:
+def test_sealed_raw_partition_when_absent(tmp_path: Path, dormant_raw_tier) -> None:
     from src.market_data.public_archive import store as store_mod
 
     row = store_mod.CoverageRow(
@@ -480,3 +480,12 @@ def test_raw_csv_failed_publish_leaves_no_tmp(tmp_path: Path, monkeypatch: pytes
         store_mod.write_raw_csv(path, b"a,b\n1,2\n", source_zip_sha256="s" * 64)
     assert not path.exists()
     assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_raw_tier_disabled_by_default(tmp_path: Path) -> None:
+    from src.market_data.public_archive import catalog
+    from src.market_data.public_archive import store as store_mod
+
+    assert catalog.RAW_TIER_DATASETS == ()
+    with pytest.raises(ValueError, match="no raw tier"):
+        store_mod.raw_partition_path(tmp_path, "metrics", "BTCUSDT", "2024-01-02")

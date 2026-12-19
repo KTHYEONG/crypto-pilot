@@ -217,6 +217,7 @@ else
       --exclude "_status/archive.lock" \
       --exclude "_status/**" \
       --exclude "_coverage/**" \
+      --exclude "raw/**" \
       --exclude "*.tmp" \
       --exclude "*.tmp-*" \
       --exclude "*.partial" \

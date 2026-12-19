@@ -68,8 +68,8 @@ ARCHIVE_RETRY_HORIZON_DAYS: int = 14
 # Window must contain the live execution window; a cycle crossing 00:00 UTC is not covered and Part 3 must exclude it.
 TAPE_SLICE_HOURS: tuple[int, int] = (23, 24)
 
-# Raw tier: aggTrades keeps the typed trade rows (table-equal to the CSV), metrics/bookDepth keep the exact CSV bytes.
-RAW_TIER_DATASETS: tuple[str, ...] = ("aggTrades", "metrics", "bookDepth")
+# Empty: the lossless mirror is the only raw copy; the raw tier writers stay dormant.
+RAW_TIER_DATASETS: tuple[str, ...] = ()
 RAW_AGG_TRADES_ZSTD_LEVEL: int = 9
 RAW_CSV_ZSTD_LEVEL: int = 19
 # Per-UTC-day cap on new raw bytes drained by raw-only backfill, so each backup run stays inside its window.

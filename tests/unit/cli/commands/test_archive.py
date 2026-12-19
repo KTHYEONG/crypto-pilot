@@ -935,6 +935,9 @@ def test_drain_raw_only_job_fetches_raw_without_derived_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     import src.cli.commands.archive as archive_mod
+    from src.market_data.public_archive import catalog
+
+    monkeypatch.setattr(catalog, "RAW_TIER_DATASETS", ("aggTrades", "metrics", "bookDepth"))
     from src.market_data.public_archive import jobs
     from src.market_data.public_archive import store as store_mod
 
@@ -1006,6 +1009,9 @@ def test_drain_derived_job_uses_plan_collection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     import src.cli.commands.archive as archive_mod
+    from src.market_data.public_archive import catalog
+
+    monkeypatch.setattr(catalog, "RAW_TIER_DATASETS", ("aggTrades", "metrics", "bookDepth"))
     from src.market_data.public_archive import jobs
 
     day = date(2024, 1, 15)

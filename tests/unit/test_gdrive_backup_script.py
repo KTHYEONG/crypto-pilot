@@ -331,6 +331,14 @@ def test_archive_bulk_excludes_status_and_coverage(tmp_path: Path) -> None:
     assert "_coverage/**" in bulk
 
 
+def test_public_archive_step_excludes_raw(tmp_path: Path) -> None:
+    base = _setup_with_coverage(tmp_path)
+    result = _run(base, tmp_path, _NO_PRUNE)
+    assert result.returncode == 0
+    (bulk,) = _archive_calls(base)
+    assert any(bulk[i] == "--exclude" and bulk[i + 1] == "raw/**" for i in range(len(bulk) - 1))
+
+
 def test_coverage_uploaded_from_snapshot_after_bulk(tmp_path: Path) -> None:
     base = _setup_with_coverage(tmp_path, '{"a":1}\n{"b":2}\n')
     result = _run(base, tmp_path, _NO_PRUNE)

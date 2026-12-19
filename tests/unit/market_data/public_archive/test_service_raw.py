@@ -30,7 +30,34 @@ def _raw_coverage(root: Path, dataset: str, symbol: str, day: date):
     return load_coverage(root, dataset)[(symbol, day)]
 
 
-def test_raw_tier_written_with_derived_for_aggtrades(tmp_path: Path) -> None:
+def _payload(dataset: str, day: date) -> bytes:
+    if dataset == "aggTrades":
+        return _agg_zip("BTCUSDT", day)
+    if dataset == "metrics":
+        return _metrics_zip("BTCUSDT", day)
+    stamp = pd.Timestamp(day, tz="UTC").strftime("%Y-%m-%d %H:%M:%S")
+    return _zip_csv(f"timestamp,percentage,depth,notional\n{stamp},1.0,10.0,100.0\n")
+
+
+@pytest.mark.parametrize("dataset", ["aggTrades", "metrics", "bookDepth"])
+def test_collect_writes_derived_but_no_raw(tmp_path: Path, dataset: str) -> None:
+    from src.market_data.public_archive import catalog
+    from src.market_data.public_archive import store as store_mod
+
+    day = date(2024, 1, 15)
+    fake = FakeDownloader()
+    fake.add_zip(daily_key(dataset, "BTCUSDT", day), _payload(dataset, day))
+    slice_hours = catalog.TAPE_SLICE_HOURS if dataset == "aggTrades" else None
+    report = execute_plan(fake, [CollectionPlan(dataset, "BTCUSDT", (day,), slice_hours)], root=tmp_path)
+    assert report.ok == 1
+    assert store_mod.partition_path(tmp_path, dataset, "BTCUSDT", "202401", kind="derived").exists()
+    if dataset == "aggTrades":
+        assert store_mod.partition_path(tmp_path, dataset, "BTCUSDT", "202401", kind="slice").exists()
+    assert not (tmp_path / "raw").exists()
+    assert _raw_coverage(tmp_path, dataset, "BTCUSDT", day).raw_tier is False
+
+
+def test_raw_tier_written_with_derived_for_aggtrades(tmp_path: Path, dormant_raw_tier) -> None:
     import pyarrow.parquet as pq
 
     from src.market_data.public_archive import fetch
@@ -50,7 +77,7 @@ def test_raw_tier_written_with_derived_for_aggtrades(tmp_path: Path) -> None:
     assert row.raw_sha256_content is None
 
 
-def test_raw_csv_written_for_metrics_byte_exact(tmp_path: Path) -> None:
+def test_raw_csv_written_for_metrics_byte_exact(tmp_path: Path, dormant_raw_tier) -> None:
     import io
     import zipfile
 
@@ -70,7 +97,7 @@ def test_raw_csv_written_for_metrics_byte_exact(tmp_path: Path) -> None:
     assert row.raw_sha256_content is not None
 
 
-def test_raw_failure_rolls_back_derived_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_failure_rolls_back_derived_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import service as service_mod
 
     day = date(2024, 1, 15)
@@ -89,7 +116,7 @@ def test_raw_failure_rolls_back_derived_partition(tmp_path: Path, monkeypatch: p
     assert _raw_coverage(tmp_path, "aggTrades", "BTCUSDT", day).status == "failed"
 
 
-def test_derived_failure_leaves_no_raw_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_derived_failure_leaves_no_raw_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import store as store_mod
 
     day = date(2024, 1, 15)
@@ -105,7 +132,7 @@ def test_derived_failure_leaves_no_raw_partition(tmp_path: Path, monkeypatch: py
     assert not (tmp_path / "raw").exists() or not any((tmp_path / "raw").rglob("*.parquet"))
 
 
-def test_typed_reader_gap_keeps_derived_without_raw(tmp_path: Path) -> None:
+def test_typed_reader_gap_keeps_derived_without_raw(tmp_path: Path, dormant_raw_tier) -> None:
     day = date(2024, 1, 15)
     payload = _agg_rows_zip(day, [(1_000, 100.0, 2.0, " true "), (23 * 3_600_000, 101.0, 1.0, " false ")])
     fake = FakeDownloader()
@@ -129,7 +156,7 @@ def _settle_without_raw(root: Path, dataset: str, symbol: str, day: date, rows: 
     store_mod.append_coverage(root, _replace(base, raw_tier=False))
 
 
-def test_raw_only_backfill_leaves_derived_untouched(tmp_path: Path) -> None:
+def test_raw_only_backfill_leaves_derived_untouched(tmp_path: Path, dormant_raw_tier) -> None:
     import shutil
 
     from src.market_data.public_archive import service as service_mod
@@ -158,7 +185,7 @@ def test_raw_only_backfill_leaves_derived_untouched(tmp_path: Path) -> None:
     assert service_mod.plan_raw_backfill(root=tmp_path, dataset="aggTrades", symbols={"BTCUSDT": {day}}) == []
 
 
-def test_raw_backfill_daily_budget_stops_before_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_backfill_daily_budget_stops_before_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import catalog as catalog_mod
     from src.market_data.public_archive import service as service_mod
 
@@ -187,7 +214,7 @@ def test_raw_backfill_refuses_datasets_without_raw_tier(tmp_path: Path) -> None:
         service_mod.plan_raw_backfill(root=tmp_path, dataset="klines", symbols={})
 
 
-def test_empty_aggtrades_day_completes_raw_tier_without_file(tmp_path: Path) -> None:
+def test_empty_aggtrades_day_completes_raw_tier_without_file(tmp_path: Path, dormant_raw_tier) -> None:
     day = date(2024, 1, 15)
     fake = FakeDownloader()
     fake.add_zip(daily_key("aggTrades", "BTCUSDT", day), _zip_csv(f"{_AGG_HEADER}\n"))
@@ -199,7 +226,7 @@ def test_empty_aggtrades_day_completes_raw_tier_without_file(tmp_path: Path) -> 
     assert row.rows == 0
 
 
-def test_raw_stage_exception_fails_only_that_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_stage_exception_fails_only_that_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import service as service_mod
 
     day = date(2024, 1, 15)
@@ -229,7 +256,7 @@ def _budget_file(root: Path, payload: object) -> None:
     ["{not json", {"utc_day": "2024-02-01", "bytes": -5}, {"utc_day": "2024-02-01", "bytes": "x"}, {"other": 1}],
     ids=["unparseable", "negative", "wrong_type", "missing_key"],
 )
-def test_malformed_raw_budget_fails_closed(tmp_path: Path, payload: object) -> None:
+def test_malformed_raw_budget_fails_closed(tmp_path: Path, payload: object, dormant_raw_tier) -> None:
     from src.common.errors import DataIntegrityError as _DIE
 
     day = date(2024, 1, 15)
@@ -239,7 +266,7 @@ def test_malformed_raw_budget_fails_closed(tmp_path: Path, payload: object) -> N
         execute_plan(_metrics_fake(["BTCUSDT"], [day]), plans, root=tmp_path, now_fn=lambda: _NOW)
 
 
-def test_raw_budget_spent_today_stops_before_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_budget_spent_today_stops_before_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import catalog as catalog_mod
 
     day = date(2024, 1, 15)
@@ -252,7 +279,7 @@ def test_raw_budget_spent_today_stops_before_download(tmp_path: Path, monkeypatc
     assert fake.fetch_calls == []
 
 
-def test_raw_budget_resets_on_new_utc_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_budget_resets_on_new_utc_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import catalog as catalog_mod
 
     day = date(2024, 1, 15)
@@ -268,7 +295,7 @@ def _agg_padded_zip(day: date) -> bytes:
     return _agg_rows_zip(day, [(1_000, 100.0, 2.0, " true "), (23 * 3_600_000, 101.0, 1.0, " false ")])
 
 
-def test_raw_only_typed_reader_gap_writes_nothing(tmp_path: Path) -> None:
+def test_raw_only_typed_reader_gap_writes_nothing(tmp_path: Path, dormant_raw_tier) -> None:
     from src.market_data.public_archive import service as service_mod
 
     day = date(2024, 1, 15)
@@ -282,7 +309,7 @@ def test_raw_only_typed_reader_gap_writes_nothing(tmp_path: Path) -> None:
     assert _raw_coverage(tmp_path, "aggTrades", "BTCUSDT", day).raw_tier is False
 
 
-def test_raw_only_stage_exception_records_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_only_stage_exception_records_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import service as service_mod
 
     day = date(2024, 1, 15)
@@ -301,7 +328,7 @@ def test_raw_only_stage_exception_records_nothing(tmp_path: Path, monkeypatch: p
     assert row.raw_tier is False
 
 
-def test_missing_raw_partition_of_raw_tier_row_seals_month(tmp_path: Path) -> None:
+def test_missing_raw_partition_of_raw_tier_row_seals_month(tmp_path: Path, dormant_raw_tier) -> None:
     import tempfile as _tf
 
     from src.market_data.public_archive import service as service_mod
@@ -323,7 +350,7 @@ def test_missing_raw_partition_of_raw_tier_row_seals_month(tmp_path: Path) -> No
     assert not store_mod.raw_partition_path(tmp_path, "aggTrades", "BTCUSDT", "202401").exists()
 
 
-def test_raw_budget_override_replaces_catalog_cap_for_one_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_budget_override_replaces_catalog_cap_for_one_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import catalog as catalog_mod
 
     day = date(2024, 1, 15)
@@ -334,7 +361,7 @@ def test_raw_budget_override_replaces_catalog_cap_for_one_run(tmp_path: Path, mo
     assert report.ok == 1
 
 
-def test_raw_budget_override_still_enforced_when_lower(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_raw_budget_override_still_enforced_when_lower(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dormant_raw_tier) -> None:
     from src.market_data.public_archive import catalog as catalog_mod
 
     day = date(2024, 1, 15)

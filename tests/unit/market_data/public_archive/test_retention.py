@@ -401,7 +401,7 @@ def _raw_file(root: Path, dataset: str, symbol: str, name: str, *, mtime: float 
     return path
 
 
-def test_raw_partitions_pruned_only_after_backup(tmp_path: Path) -> None:
+def test_raw_partitions_pruned_only_after_backup(tmp_path: Path, dormant_raw_tier) -> None:
     monthly = _raw_file(tmp_path, "aggTrades", "BTCUSDT", "202403.parquet", mtime=_old_mtime())
     daily = _raw_file(tmp_path, "metrics", "BTCUSDT", "2024-03-05.csv.zst", mtime=_old_mtime())
     recent = _raw_file(tmp_path, "metrics", "BTCUSDT", "2024-06-10.csv.zst", mtime=_old_mtime())
@@ -417,7 +417,23 @@ def test_raw_partitions_pruned_only_after_backup(tmp_path: Path) -> None:
     assert report.pruned_files == 2
 
 
-def test_raw_partition_kept_when_modified_after_backup(tmp_path: Path) -> None:
+def test_leftover_raw_untouched(tmp_path: Path) -> None:
+    from src.market_data.public_archive import store
+
+    old_monthly = _raw_file(tmp_path, "aggTrades", "BTCUSDT", "202403.parquet", mtime=_old_mtime())
+    old_daily = _raw_file(tmp_path, "metrics", "BTCUSDT", "2024-03-05.csv.zst", mtime=_old_mtime())
+    _ok_day(tmp_path, "aggTrades", "2024-03-05", raw_tier=True)
+
+    report = prune_backed_up_archive(tmp_path, status=_status(), now=_NOW)
+
+    assert old_monthly.exists()
+    assert old_daily.exists()
+    assert report.pruned_files == 0
+    coverage = store.load_coverage(tmp_path, "aggTrades")
+    assert ("raw", "BTCUSDT", "202403") not in store.sealed_months(tmp_path, "aggTrades", coverage)
+
+
+def test_raw_partition_kept_when_modified_after_backup(tmp_path: Path, dormant_raw_tier) -> None:
     target = _raw_file(tmp_path, "aggTrades", "BTCUSDT", "202403.parquet")
     report = prune_backed_up_archive(tmp_path, status=_status(finished=_NOW - pd.Timedelta(hours=1)), now=_NOW)
     assert target.exists()
@@ -444,7 +460,7 @@ def _ok_day(root: Path, dataset: str, day: str, *, raw_tier: bool) -> None:
     ))
 
 
-def test_raw_only_job_does_not_hold_derived_months(tmp_path: Path) -> None:
+def test_raw_only_job_does_not_hold_derived_months(tmp_path: Path, dormant_raw_tier) -> None:
     # Given: a pending raw-only aggTrades job spanning 2024-01..04 and an old backed-up derived partition
     derived = _partition(tmp_path, "aggTrades", "BTCUSDT", "202402", mtime=_old_mtime())
     _raw_only_job(tmp_path, "aggTrades")
@@ -457,7 +473,7 @@ def test_raw_only_job_does_not_hold_derived_months(tmp_path: Path) -> None:
     assert report.pruned_files == 1
 
 
-def test_raw_only_job_holds_only_months_still_missing_raw(tmp_path: Path) -> None:
+def test_raw_only_job_holds_only_months_still_missing_raw(tmp_path: Path, dormant_raw_tier) -> None:
     # Given: Feb raw is complete, Mar still has an ok day without a raw tier
     _raw_only_job(tmp_path, "aggTrades")
     _ok_day(tmp_path, "aggTrades", "2024-02-05", raw_tier=True)
@@ -474,7 +490,7 @@ def test_raw_only_job_holds_only_months_still_missing_raw(tmp_path: Path) -> Non
     assert owing.exists()
 
 
-def test_raw_only_job_holds_per_symbol_not_whole_month(tmp_path: Path) -> None:
+def test_raw_only_job_holds_per_symbol_not_whole_month(tmp_path: Path, dormant_raw_tier) -> None:
     # Given: in March, BTCUSDT raw is complete while ETHUSDT still owes a raw day
     from src.market_data.public_archive import store
 
