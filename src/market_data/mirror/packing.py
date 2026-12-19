@@ -32,7 +32,7 @@ from src.market_data.mirror.codec import (
 from src.market_data.mirror.config import MirrorConfig
 from src.market_data.mirror.datasets import MirrorDataset
 from src.market_data.mirror.index import Sidecar, SourceRecord, sidecar_path, write_sidecar
-from src.market_data.mirror.integrity import IntegrityFailure
+from src.market_data.mirror.integrity import IntegrityFailure, UpstreamReplaced
 from src.market_data.mirror.planning import PartitionPlan, SourceRef
 
 logger = logging.getLogger("MirrorBuild")
@@ -111,6 +111,7 @@ class PartitionOutcome:
     format_drift: bool = False
     integrity_failures: list[IntegrityFailure] = field(default_factory=list)
     verified_keys: list[str] = field(default_factory=list)
+    upstream_replaced: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,8 +154,23 @@ def _verified_sha256(downloader: BinanceVisionDownloader, ref: SourceRef, dest: 
     return IntegrityFailure(key=ref.key, etag=ref.etag, observed_sha256=sha_hex)
 
 
-def _fetch_one(downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path) -> str | IntegrityFailure | None:
-    """Verified zip sha256; IntegrityFailure when the downloaded bytes differ from upstream; None when missing or failed."""
+def _current_etag(downloader: BinanceVisionDownloader, key: str) -> str | None:
+    listed = downloader.list_objects(prefix=key)
+    if listed is None:
+        return None
+    for obj in listed:
+        if obj.key == key:
+            return obj.etag
+    return None
+
+
+def _fetch_one(
+    downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path
+) -> str | IntegrityFailure | UpstreamReplaced | None:
+    """Verified zip sha256; IntegrityFailure when the downloaded bytes differ from upstream; None when missing or failed.
+
+    UpstreamReplaced when the fresh bytes mismatch because upstream re-published the key after listing.
+    """
     try:
         if dest.exists():
             verdict = _verified_sha256(downloader, ref, dest)
@@ -165,9 +181,17 @@ def _fetch_one(downloader: BinanceVisionDownloader, ref: SourceRef, dest: Path) 
             logger.warning("[DATA] upstream object not found: %s", ref.key)
             return None
         verdict = _verified_sha256(downloader, ref, dest)
-        if not isinstance(verdict, str):
-            dest.unlink(missing_ok=True)
-            logger.warning("[DATA] integrity check failed: %s", ref.key)
+        if isinstance(verdict, str):
+            return verdict
+        dest.unlink(missing_ok=True)
+        if isinstance(verdict, IntegrityFailure):
+            current = _current_etag(downloader, ref.key)
+            if current is not None and current != ref.etag:
+                logger.warning(
+                    "[DATA] upstream replaced during build: %s listed=%s current=%s", ref.key, ref.etag, current
+                )
+                return UpstreamReplaced(key=ref.key, listed_etag=ref.etag, current_etag=current)
+        logger.warning("[DATA] integrity check failed: %s", ref.key)
         return verdict
     except (OSError, ValueError, http.client.HTTPException) as exc:
         dest.unlink(missing_ok=True)
@@ -181,14 +205,14 @@ def _fetch_partition(
     dataset: MirrorDataset,
     refs: tuple[SourceRef, ...],
     deadline: datetime | None,
-) -> dict[str, str | IntegrityFailure | None] | None:
+) -> dict[str, str | IntegrityFailure | UpstreamReplaced | None] | None:
     """Download every ref through a bounded pool; None when the deadline stops submission.
 
     At most one ref per worker is in flight, so nothing queued can start after the deadline.
     """
-    results: dict[str, str | IntegrityFailure | None] = {}
+    results: dict[str, str | IntegrityFailure | UpstreamReplaced | None] = {}
     remaining = iter(refs)
-    in_flight: dict[Future[str | IntegrityFailure | None], str] = {}
+    in_flight: dict[Future[str | IntegrityFailure | UpstreamReplaced | None], str] = {}
     expired = False
     last_beat = time.monotonic()
     with ThreadPoolExecutor(max_workers=config.download_workers) as pool:
@@ -456,7 +480,7 @@ def _verified_sources(
     config: MirrorConfig,
     dataset: MirrorDataset,
     partition: PartitionPlan,
-    fetched: dict[str, str | IntegrityFailure | None],
+    fetched: dict[str, str | IntegrityFailure | UpstreamReplaced | None],
     outcome: PartitionOutcome,
 ) -> list[_Source]:
     sources: list[_Source] = []
@@ -464,6 +488,8 @@ def _verified_sources(
         fetch = fetched[ref.key]
         if fetch is None:
             outcome.failed_sources += 1
+        elif isinstance(fetch, UpstreamReplaced):
+            outcome.upstream_replaced += 1
         elif isinstance(fetch, IntegrityFailure):
             outcome.integrity_failures.append(fetch)
         else:

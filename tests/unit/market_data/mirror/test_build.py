@@ -6,13 +6,16 @@ from pathlib import Path
 
 import pytest
 
+from src.cli.commands.archive_mirror import _build_exit_code
+
 from src.market_data.mirror import build as build_mod
 from src.market_data.mirror import packing
 from src.market_data.mirror.config import MirrorConfig
 from src.market_data.mirror.datasets import MIRROR_DATASET_SPECS
 from src.market_data.mirror.index import load_index
-from src.market_data.mirror.integrity import IntegrityFailure
-from src.market_data.mirror.planning import DatasetPlan
+from src.market_data.binance.vision import BucketObject
+from src.market_data.mirror.integrity import INTEGRITY_FILE, IntegrityFailure
+from src.market_data.mirror.planning import DatasetPlan, SourceRef
 from tests.unit.market_data.mirror.conftest import FakeVision, md5_hex, zip_of
 
 NOW = datetime(2024, 3, 2, 12, 0, tzinfo=UTC)
@@ -412,6 +415,7 @@ def _run_at(fake: FakeVision, config: MirrorConfig, now: datetime):  # type: ign
 
 
 BAD_DAY = datetime(2024, 3, 2, tzinfo=UTC)
+REPLACED_NOW = datetime(2024, 1, 8, 12, 0, tzinfo=UTC)
 
 
 def test_quarantined_failure_does_not_fail_build(fake_vision: FakeVision, tmp_path: Path) -> None:
@@ -475,3 +479,126 @@ def test_integrity_mismatch_reported_separately_from_not_found(fake_vision: Fake
     )
     assert absent is None
     assert not (tmp_path / "a.zip").exists()
+
+
+class _UpstreamChurn(FakeVision):
+    """Swaps a key's object when it is first downloaded; ``relist`` sets what the re-list of that key returns."""
+
+    def __init__(self, replace: dict[str, bytes], relist: str = "current") -> None:
+        super().__init__()
+        self.replace = replace
+        self.relist = relist
+        self.key_listings: list[str] = []
+
+    def download_object(self, *, key: str, dest: Path, timeout: int | None = None) -> bool:
+        if key in self.replace:
+            data = self.replace.pop(key)
+            self.put(key, data, etag=md5_hex(data))
+        return super().download_object(key=key, dest=dest, timeout=timeout)
+
+    def list_objects(
+        self, *, prefix: str, marker: str | None = None, timeout: int | None = None
+    ) -> list[BucketObject] | None:
+        if prefix in self.objects:
+            self.key_listings.append(prefix)
+            if self.relist == "fail":
+                return None
+            if self.relist == "vanish":
+                return []
+        return super().list_objects(prefix=prefix, marker=marker, timeout=timeout)
+
+
+def _ledger_keys(config: MirrorConfig) -> set[str]:
+    path = config.status_dir / INTEGRITY_FILE
+    return set(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else set()
+
+
+def test_replaced_during_build_is_not_failed(tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    old_etag = md5_hex(zip_of(_csv("2024-01-01")))
+    fake = _UpstreamChurn({key: zip_of(_csv("2024-01-01", rows=3))})
+    fake.put(key, zip_of(_csv("2024-01-01")), etag=old_etag)
+    config = _config(tmp_path)
+
+    report = _run_at(fake, config, REPLACED_NOW)
+
+    assert report.failed_sources == 0
+    assert report.upstream_replaced_sources == 1
+    assert report.pending_sources >= 1
+    assert report.built_sources == 0
+    assert key not in _ledger_keys(config)
+    assert report.anomalies == ()
+    assert _build_exit_code(report) == 0
+
+
+def test_replaced_source_published_next_run(tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    replacement = zip_of(_csv("2024-01-01", rows=3))
+    fake = _UpstreamChurn({key: replacement})
+    fake.put(key, zip_of(_csv("2024-01-01")), etag="0" * 32)
+    config = _config(tmp_path)
+    _run_at(fake, config, REPLACED_NOW)
+
+    report = _run_at(fake, config, REPLACED_NOW + timedelta(hours=1))
+
+    assert report.upstream_replaced_sources == 0
+    assert report.failed_sources == 0
+    assert report.built_sources == 1
+    published = [r for sc in load_index(config.outbox_index_dir, "bookDepth") for r in sc.sources]
+    assert [(r.key, r.etag) for r in published] == [(key, md5_hex(replacement))]
+
+
+def test_corrupt_with_unchanged_etag_still_fails(fake_vision: FakeVision, tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    fake_vision.put(key, zip_of(_csv("2024-01-01")), etag="0" * 32)
+    config = _config(tmp_path)
+
+    report = _run_at(fake_vision, config, NOW)
+
+    assert report.failed_sources == 1
+    assert report.upstream_replaced_sources == 0
+    assert key in _ledger_keys(config)
+
+
+def test_relist_failure_keeps_integrity_failure(tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    fake = _UpstreamChurn({key: zip_of(_csv("2024-01-01", rows=3))}, relist="fail")
+    fake.put(key, zip_of(_csv("2024-01-01")), etag="0" * 32)
+    config = _config(tmp_path)
+
+    report = _run_at(fake, config, NOW)
+
+    assert report.failed_sources == 1
+    assert report.upstream_replaced_sources == 0
+    assert key in _ledger_keys(config)
+
+
+def test_vanished_on_relist_keeps_integrity_failure(tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    fake = _UpstreamChurn({key: zip_of(_csv("2024-01-01", rows=3))}, relist="vanish")
+    fake.put(key, zip_of(_csv("2024-01-01")), etag="0" * 32)
+    config = _config(tmp_path)
+
+    report = _run_at(fake, config, NOW)
+
+    assert report.failed_sources == 1
+    assert report.upstream_replaced_sources == 0
+    assert key in _ledger_keys(config)
+
+
+def test_cached_download_not_relisted(tmp_path: Path) -> None:
+    key = _key("BTCUSDT", "2024-01-01")
+    data = zip_of(_csv("2024-01-01"))
+    fake = _UpstreamChurn({})
+    fake.put(key, data, etag=md5_hex(data))
+    config = _config(tmp_path)
+    ref = SourceRef(key=key, etag=md5_hex(data), size=len(data), symbol="BTCUSDT", period="2024-01-01")
+    cached = packing._download_path(config, MIRROR_DATASET_SPECS["bookDepth"], ref)
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    cached.write_bytes(b"corrupt partial bytes")
+
+    report = _run_at(fake, config, NOW)
+
+    assert report.built_sources == 1
+    assert report.failed_sources == 0
+    assert key not in fake.key_listings

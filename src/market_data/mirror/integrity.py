@@ -24,6 +24,15 @@ class IntegrityFailure:
     observed_sha256: str
 
 
+@dataclass(frozen=True, slots=True)
+class UpstreamReplaced:
+    """Upstream object changed between listing and download; the next build plans the current etag."""
+
+    key: str
+    listed_etag: str
+    current_etag: str
+
+
 def _load(status_dir: Path) -> dict[str, dict[str, Any]]:
     path = status_dir / INTEGRITY_FILE
     if not path.exists():

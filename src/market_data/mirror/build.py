@@ -48,6 +48,7 @@ class BuildReport:
     anomalies: tuple[str, ...]
     listing_failed: tuple[str, ...]
     quarantined_sources: int
+    upstream_replaced_sources: int
 
 
 def _recover(config: MirrorConfig) -> None:
@@ -238,6 +239,7 @@ def build_chunk(
     built_objects = built_sources = verbatim_sources = failed_sources = published = 0
     integrity_failures: list[IntegrityFailure] = []
     verified_keys: list[str] = []
+    upstream_replaced = 0
     remaining = dict(pending_by_dataset)
     more = False
     capacity_blocked: str | None = None
@@ -271,6 +273,7 @@ def build_chunk(
         failed_sources += outcome.failed_sources
         integrity_failures.extend(outcome.integrity_failures)
         verified_keys.extend(outcome.verified_keys)
+        upstream_replaced += outcome.upstream_replaced
         published += outcome.published_sources
         remaining[name] -= outcome.published_sources
         processed[name] += outcome.processed_sources
@@ -307,6 +310,7 @@ def build_chunk(
         anomalies=tuple(anomalies),
         listing_failed=planned.listing_failed,
         quarantined_sources=quarantined_sources,
+        upstream_replaced_sources=upstream_replaced,
     )
 
 

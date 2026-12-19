@@ -27,6 +27,7 @@ def _report(**overrides: object) -> BuildReport:
         "anomalies": (),
         "listing_failed": (),
         "quarantined_sources": 0,
+        "upstream_replaced_sources": 0,
     }
     values.update(overrides)
     return BuildReport(**values)  # type: ignore[arg-type]
