@@ -72,6 +72,66 @@ def _run_artifact_seal(args: argparse.Namespace) -> None:
         raise SystemExit(rc)
 
 
+def _run_mirrored_raw_prove_trades(args: argparse.Namespace) -> None:
+    from src.application.ops.mirrored_raw_cleanup import (
+        CLEANUP_MIRROR_REMOTE_ROOT,
+        CLEANUP_REMOTE_ROOT,
+        list_remote_root,
+    )
+    from src.application.ops.mirrored_raw_proof import run_trade_proofs
+
+    old_files = list_remote_root(args.rclone, CLEANUP_REMOTE_ROOT)
+    proofs = run_trade_proofs(
+        old_files,
+        Path(args.mirror_index),
+        work_dir=Path(args.work_dir),
+        ledger=Path(args.ledger),
+        remote_root=CLEANUP_REMOTE_ROOT,
+        mirror_remote_root=CLEANUP_MIRROR_REMOTE_ROOT,
+        rclone=args.rclone,
+    )
+    equal = sum(1 for proof in proofs if proof.equal)
+    print(f"[DATA] prove-trades files={len(proofs)} equal={equal} unequal={len(proofs) - equal}")  # noqa: T201
+
+
+def _run_mirrored_raw_plan(args: argparse.Namespace) -> None:
+    from src.application.ops.mirrored_raw_cleanup import (
+        CLEANUP_MIRROR_REMOTE_ROOT,
+        CLEANUP_REMOTE_ROOT,
+        list_remote_root,
+        plan_cleanup,
+        read_coverage_dir,
+        read_mirror_sidecars,
+        summarize_plan,
+        write_manifest,
+    )
+    from src.application.ops.mirrored_raw_proof import read_trade_ledger
+
+    old_files = list_remote_root(args.rclone, CLEANUP_REMOTE_ROOT)
+    mirror_remote = list_remote_root(args.rclone, CLEANUP_MIRROR_REMOTE_ROOT)
+    manifest = plan_cleanup(
+        old_files,
+        read_coverage_dir(Path(args.coverage)),
+        read_mirror_sidecars(Path(args.mirror_index)),
+        mirror_remote,
+        tuple(read_trade_ledger(Path(args.trade_ledger)).values()),
+        now=datetime.now(UTC),
+    )
+    digest = write_manifest(Path(args.out), manifest)
+    sizes = {entry.path: entry.size for entry in old_files}
+    for dataset, counts in sorted(summarize_plan(manifest, sizes).items()):
+        for key, value in sorted(counts.items()):
+            print(f"[DATA] plan dataset={dataset} {key}={value}")  # noqa: T201
+    print(f"[DATA] plan candidates={len(manifest.candidates)} kept={len(manifest.kept)} manifest_sha256={digest}")  # noqa: T201
+
+
+def _run_mirrored_raw_apply(args: argparse.Namespace) -> None:
+    from src.application.ops.mirrored_raw_cleanup import apply_manifest
+
+    result = apply_manifest(Path(args.manifest), expected_sha256=args.manifest_sha256, rclone=args.rclone)
+    print("[DATA] apply " + " ".join(f"{key}={value}" for key, value in sorted(result.items())))  # noqa: T201
+
+
 def _print_inventory(row: DatasetInventory) -> None:
     print(  # noqa: T201 - ops CLI contract output
         f"inventory name={row.name} first={row.first_day} last={row.last_day} "
@@ -154,6 +214,28 @@ def add_ops_commands(parser: argparse.ArgumentParser) -> None:
     inventory = subparsers.add_parser("data-inventory", help="Report per-dataset day coverage of a mirror root")
     inventory.add_argument("--root", type=Path, default=VPS_MIRROR_DIR, help="Mirror root to scan")
     inventory.set_defaults(handler=_run_data_inventory)
+    raw_cleanup = subparsers.add_parser(
+        "mirrored-raw-cleanup", help="Delete old Drive raw files only when the archive mirror holds their content"
+    )
+    raw_sub = raw_cleanup.add_subparsers(dest="raw_cleanup_command", required=True)
+    prove = raw_sub.add_parser("prove-trades", help="Prove old aggTrades files equal mirror rows (downloads, no remote writes)")
+    prove.add_argument("--mirror-index", type=Path, required=True, help="Local copy of the mirror index directory")
+    prove.add_argument("--work-dir", type=Path, required=True)
+    prove.add_argument("--ledger", type=Path, required=True)
+    prove.add_argument("--rclone", default=shutil.which("rclone") or "rclone")
+    prove.set_defaults(handler=_run_mirrored_raw_prove_trades)
+    plan = raw_sub.add_parser("plan", help="Write a deletion manifest; deletes nothing")
+    plan.add_argument("--mirror-index", type=Path, required=True)
+    plan.add_argument("--coverage", type=Path, required=True, help="Public archive root holding _coverage/")
+    plan.add_argument("--trade-ledger", type=Path, required=True)
+    plan.add_argument("--out", type=Path, required=True)
+    plan.add_argument("--rclone", default=shutil.which("rclone") or "rclone")
+    plan.set_defaults(handler=_run_mirrored_raw_plan)
+    apply_cmd = raw_sub.add_parser("apply", help="Delete exactly the approved manifest's files to Drive trash")
+    apply_cmd.add_argument("--manifest", type=Path, required=True)
+    apply_cmd.add_argument("--manifest-sha256", required=True)
+    apply_cmd.add_argument("--rclone", default=shutil.which("rclone") or "rclone")
+    apply_cmd.set_defaults(handler=_run_mirrored_raw_apply)
     seal = subparsers.add_parser("artifact-seal", help="Seal deployed artifacts")
     seal_sub = seal.add_subparsers(dest="artifact_command", required=True)
     seal_sub.add_parser("keygen", help="emit a fresh base64 32-byte artifact key")

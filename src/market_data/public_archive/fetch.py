@@ -4,7 +4,8 @@ import hashlib
 import io
 import re
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import IO
 
 import numpy as np
@@ -161,19 +162,28 @@ def iter_agg_trade_batches(zip_bytes: bytes, *, block_bytes: int = AGG_STREAM_BL
     """Typed aggTrades record batches in file order; pyarrow errors propagate for rows that do not parse."""
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         member = _single_member(zf)
-        with zf.open(member) as handle:
-            named = _has_header(handle)
-        with zf.open(member) as handle:
-            reader = pacsv.open_csv(
-                handle,
-                read_options=pacsv.ReadOptions(
-                    column_names=None if named else list(_AGG_HEADERLESS_COLUMNS), block_size=block_bytes
-                ),
-                convert_options=pacsv.ConvertOptions(
-                    column_types=_AGG_ARROW_TYPES, include_columns=list(_AGG_HEADERLESS_COLUMNS)
-                ),
-            )
-            yield from reader
+        yield from _agg_batches(lambda: zf.open(member), block_bytes=block_bytes)
+
+
+def iter_agg_trade_csv_batches(path: Path, *, block_bytes: int = AGG_STREAM_BLOCK_BYTES) -> Iterator[pa.RecordBatch]:
+    """Typed aggTrades record batches of a plain CSV file, same typing and order as ``iter_agg_trade_batches``."""
+    yield from _agg_batches(lambda: path.open("rb"), block_bytes=block_bytes)
+
+
+def _agg_batches(open_csv: Callable[[], IO[bytes]], *, block_bytes: int) -> Iterator[pa.RecordBatch]:
+    with open_csv() as handle:
+        named = _has_header(handle)
+    with open_csv() as handle:
+        reader = pacsv.open_csv(
+            handle,
+            read_options=pacsv.ReadOptions(
+                column_names=None if named else list(_AGG_HEADERLESS_COLUMNS), block_size=block_bytes
+            ),
+            convert_options=pacsv.ConvertOptions(
+                column_types=_AGG_ARROW_TYPES, include_columns=list(_AGG_HEADERLESS_COLUMNS)
+            ),
+        )
+        yield from reader
 
 
 def read_single_csv_bytes(zip_bytes: bytes) -> bytes:

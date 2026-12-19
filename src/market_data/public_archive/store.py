@@ -353,6 +353,15 @@ def _parse_coverage_line(line: str) -> CoverageRow:
         raise DataIntegrityError(f"malformed coverage line: {line!r}") from exc
 
 
+def iter_coverage_rows(root: Path, dataset: str) -> tuple[CoverageRow, ...]:
+    """Every coverage record of one dataset in file order; an absent ledger is empty."""
+    try:
+        text = _coverage_path(root, dataset).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ()
+    return tuple(_parse_coverage_line(line) for line in text.splitlines() if line.strip())
+
+
 def load_coverage(root: Path, dataset: str) -> dict[tuple[str, date], CoverageRow]:
     """Load the last record per (symbol, day)."""
     path = _coverage_path(root, dataset)
