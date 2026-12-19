@@ -650,3 +650,23 @@ def test_account_payload_signal_digest_composite(tmp_path: Path, monkeypatch: py
     ))
     assert overlay.payload["signal_digest"] != base
     assert overlay.payload["signal_digest"] == signal_digest_with_overlay(base, "overlay-x")
+
+
+def test_account_request_rejects_kelly_haircut_out_of_range(tmp_path: Path) -> None:
+    from src.application.strategy_account import validate_account_replay_request
+
+    with pytest.raises(ValueError, match="kelly_mean_haircut"):
+        validate_account_replay_request(_account_request(tmp_path, kelly_mean_haircut=1.0))
+
+
+def test_account_kelly_haircut_replaces_growth_policy_and_is_disclosed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_strategy_account_fakes(monkeypatch, tmp_path)
+    _write_catalog_index(tmp_path, [])
+    default = run_account_replay(_account_request(tmp_path / "default", runs_root=tmp_path / "default" / "runs"))
+    halved = run_account_replay(_account_request(
+        tmp_path / "halved", runs_root=tmp_path / "halved" / "runs", kelly_mean_haircut=0.25,
+    ))
+    assert default.payload["policy"]["mean_haircut"] == pytest.approx(0.5)
+    assert halved.payload["policy"]["mean_haircut"] == 0.25
+    assert halved.payload["kelly_mean_haircut"] == 0.25
+    assert "kelly_mean_haircut" not in default.payload

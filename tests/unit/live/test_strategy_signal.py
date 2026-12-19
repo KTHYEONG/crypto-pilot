@@ -1322,3 +1322,24 @@ def test_ml_tilt_report_discloses_next_boundary_readiness(layout: dict[str, Path
     assert payload["ml_tilt_next_boundary"] == boundary.isoformat()
     assert payload["ml_tilt_next_boundary_ready"] is False
     assert payload["ml_tilt_next_boundary_trainable_from"] == trainable_from.isoformat()
+
+
+def test_kelly_haircut_override_changes_sizing_and_is_reported(layout: dict[str, Path]) -> None:
+    from src.strategy.sizing import account_growth_policy
+
+    default = _run(_DAY, layout)
+    lighter = _run(_DAY, layout, kelly_mean_haircut=0.25)
+    assert default.kelly_mean_haircut == pytest.approx(account_growth_policy().mean_haircut)
+    assert lighter.kelly_mean_haircut == 0.25
+    assert lighter.exposure >= default.exposure
+    payload = json.loads((layout["weights"].parent / STRATEGY_SIGNAL_REPORT_NAME).read_text(encoding="utf-8"))
+    assert payload["kelly_mean_haircut"] == pytest.approx(default.kelly_mean_haircut)
+    assert payload["risk_overlay_digest"] is None
+
+
+def test_vol_aware_clip_overlay_digest_reaches_signal_report(layout: dict[str, Path]) -> None:
+    from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip_digest
+
+    config = VolAwareClipConfig(sigma_ref_annual=0.2)
+    report = _run(_DAY, layout, vol_aware_clip=config)
+    assert report.risk_overlay_digest == vol_aware_clip_digest(config)

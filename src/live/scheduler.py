@@ -372,6 +372,9 @@ def _default_strategy_step(target: pd.Timestamp, settings: LiveSettings, weights
         raise DataIntegrityError(f"non-crypto symbols file missing: {NON_CRYPTO_SYMBOLS_PATH}") from exc
     except json.JSONDecodeError as exc:
         raise DataIntegrityError(f"non-crypto symbols file corrupt: {NON_CRYPTO_SYMBOLS_PATH}") from exc
+    from src.strategy.risk_overlays import VolAwareClipConfig  # noqa: PLC0415
+
+    overlay = None if settings.vol_aware_clip_ref is None else VolAwareClipConfig(sigma_ref_annual=settings.vol_aware_clip_ref)
     return run_strategy_signal_step(
         target,
         now=_utc_now(),
@@ -394,6 +397,8 @@ def _default_strategy_step(target: pd.Timestamp, settings: LiveSettings, weights
         decision_bar_max_missing_fraction=settings.refresh_decision_bar_max_missing_fraction,
         venue_max_age=pd.Timedelta(days=settings.venue_rules_max_age_days),
         ml_tilt_model_dir=Path(settings.ml_tilt_model_dir) if settings.ml_tilt_model_dir else None,
+        vol_aware_clip=overlay,
+        kelly_mean_haircut=settings.kelly_mean_haircut,
     )
 
 
@@ -404,6 +409,66 @@ def _default_data_prune() -> None:
         check=False,
         timeout=600,
     )
+
+
+_FOLLOWER_REFRESH_STAGES = frozenset({"signal", "execute"})
+_FOLLOWER_FINISHED_STATUSES = frozenset({"COMPLETE", "DEGRADED"})
+_FOLLOWER_BLOCKED_STATUSES = frozenset({"HALT", "INTERRUPTED"})
+
+
+def _primary_refresh_finished(raw: dict[str, Any] | None, target: pd.Timestamp) -> bool:
+    """True when the primary heartbeat shows its refresh for ``target`` finished, or the primary moved past it."""
+    if raw is None:
+        return False
+    try:
+        primary_day = _as_utc(pd.Timestamp(raw["decision_time"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+    if primary_day > target:
+        return True
+    if primary_day < target:
+        return False
+    status = str(raw.get("status", ""))
+    if status in _FOLLOWER_BLOCKED_STATUSES:
+        return False
+    return str(raw.get("stage", "")) in _FOLLOWER_REFRESH_STAGES or status in _FOLLOWER_FINISHED_STATUSES
+
+
+def _await_primary_refresh(
+    settings: LiveSettings,
+    target: pd.Timestamp,
+    *,
+    sleep_fn: Callable[[float], object] = time.sleep,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+) -> None:
+    """Block until the primary's heartbeat shows its refresh for ``target`` is done; read-only.
+
+    Raises DataIntegrityError when ``follower_wait_max_s`` elapses first, which the caller's refresh
+    failure path handles like any other refresh error.
+    """
+    assert settings.primary_heartbeat_path is not None, "follower settings validator requires primary_heartbeat_path"
+    primary = Path(settings.primary_heartbeat_path)
+    deadline = monotonic_fn() + settings.follower_wait_max_s
+    while not _primary_refresh_finished(_read_heartbeat(primary), target):
+        if monotonic_fn() >= deadline:
+            raise DataIntegrityError(
+                f"primary refresh not finished for decision_time={_as_utc(target).isoformat()}"
+                f" within {settings.follower_wait_max_s:.0f}s"
+            )
+        sleep_fn(settings.follower_poll_s)
+    logger.info("[SYS] stage=await_primary_refresh status=READY decision_time=%s", _as_utc(target).isoformat())
+
+
+def _follower_skip(stage: str, *_args: object) -> None:
+    logger.info("[SYS] stage=%s skipped role=follower", stage)
+
+
+def _resolve_prune_fn(settings: LiveSettings, prune_fn: Callable[[], None] | None) -> Callable[[], None]:
+    if prune_fn is not None:
+        return prune_fn
+    if settings.daemon_role == "follower":
+        return functools.partial(_follower_skip, "data_prune")
+    return _default_data_prune
 
 
 def _daemon_alert(
@@ -687,6 +752,8 @@ def _run_idle_until(
 def default_step_fns(settings: LiveSettings, weights_path: Path) -> dict[str, Callable[[pd.Timestamp], Any]]:
     """Bind the production step functions so each takes only the decision time.
 
+    A follower waits on the primary's refresh and skips every shared writer (venue, prefetch, prune).
+
     ``run_daemon`` invokes every step as ``fn(target)``. The decision time must therefore land on
     the parameter named for it: binding ``settings``/``weights_path`` by keyword to a function
     whose first positional parameter is ``settings`` makes the positional ``target`` collide with
@@ -694,8 +761,16 @@ def default_step_fns(settings: LiveSettings, weights_path: Path) -> dict[str, Ca
     inject fakes for these steps, so this binding is the only place the real signatures meet the
     call convention and is verified directly.
     """
+    signal = functools.partial(_default_strategy_step, settings=settings, weights_path=weights_path)
+    if settings.daemon_role == "follower":
+        return {
+            "signal": signal,
+            "refresh": functools.partial(_await_primary_refresh, settings),
+            "venue": functools.partial(_follower_skip, "venue_capture"),
+            "prefetch": functools.partial(_follower_skip, "funding_prefetch"),
+        }
     return {
-        "signal": functools.partial(_default_strategy_step, settings=settings, weights_path=weights_path),
+        "signal": signal,
         "refresh": functools.partial(_default_data_refresh, settings, weights_path),
         "venue": functools.partial(_default_venue_capture, settings),
         "prefetch": functools.partial(_default_funding_prefetch, settings, weights_path),
@@ -751,7 +826,7 @@ def run_daemon(
     shutdown: ShutdownFlag | None = None,
     refresh_fn: Callable[[pd.Timestamp], Any] | None = None,
     signal_step_fn: Callable[[pd.Timestamp], Any] | None = None,
-    prune_fn: Callable[[], None] = _default_data_prune,
+    prune_fn: Callable[[], None] | None = None,
     venue_fn: Callable[[pd.Timestamp], Any] | None = None,
     prefetch_fn: Callable[[pd.Timestamp], Any] | None = None,
 ) -> None:
@@ -772,6 +847,7 @@ def run_daemon(
         venue_fn = defaults["venue"]
     if prefetch_fn is None:
         prefetch_fn = defaults["prefetch"]
+    prune_fn = _resolve_prune_fn(settings, prune_fn)
     iteration = 0
     wait_fn: Callable[[float], object] = sleep_fn if sleep_fn is not None else (shutdown.wait if shutdown is not None else time.sleep)
     heartbeat_path = _resolve_heartbeat_path(settings)

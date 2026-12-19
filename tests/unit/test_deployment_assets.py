@@ -151,7 +151,7 @@ def test_compose_uses_absolute_secret_path_and_declares_live_mode() -> None:
     root = Path(__file__).resolve().parents[2]
     compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
 
-    assert compose.count("env_file: /home/ubuntu/quant-secrets/crypto-pilot.env") == 1
+    assert compose.count("env_file: /home/ubuntu/quant-secrets/crypto-pilot.env") == 2
     assert "env_file: .env" not in compose
     assert "LIVE_MODE=paper" in compose
     assert "live_mainnet" not in compose
@@ -937,7 +937,7 @@ def test_deploy_pins_commit_image_before_recreate() -> None:
     pull = workflow.index("vps_pull_verified")
     promote = workflow.index("vps_promote_latest")
     recreate = workflow.index("compose_recreate.sh '$IMAGE:latest'")
-    verify = workflow.index("vps_verify_stable 45 mhs-live-daemon market-normalizer")
+    verify = workflow.index("vps_verify_stable 45 mhs-live-daemon mhs-live-daemon-c2 market-normalizer")
     assert pull < promote < recreate < verify
 
 
@@ -1085,7 +1085,7 @@ def test_migration_pass2_failure_restarts_old_containers(tmp_path) -> None:
     result, argv_log = _run_compose_recreate(tmp_path, env)
     assert result.returncode == 4
     assert "ownership=failed reason=reown" in result.stdout
-    assert "docker start market-normalizer mhs-live-daemon" in argv_log
+    assert "docker start market-normalizer mhs-live-daemon mhs-live-daemon-c2" in argv_log
     assert "systemctl --user start crypto-pilot-liveness.timer" in argv_log
     assert not any("force-recreate market-normalizer" in line for line in argv_log)
 
@@ -1099,8 +1099,10 @@ def test_not_migrating_is_byte_identical_flow(tmp_path) -> None:
     assert not any(line.startswith("fixup fix") for line in argv_log)
     assert not any(line.startswith("systemctl") for line in argv_log)
     ups = _up_lines(argv_log)
-    assert "market-normalizer" in ups[-2]
-    assert "mhs-live" in ups[-1]
+    assert "market-normalizer" in ups[-3]
+    assert "mhs-live" in ups[-2]
+    assert "mhs-live-c2" not in ups[-2]
+    assert "mhs-live-c2" in ups[-1]
 
 
 def _compose_service_block(name: str) -> str:
@@ -1283,3 +1285,32 @@ def test_deploy_preflight_before_promote() -> None:
 def test_compose_image_override_default() -> None:
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "image: ${CRYPTO_LIVE_IMAGE:-ghcr.io/kthyeong/crypto-pilot-live:latest}" in compose
+
+
+def test_deploy_assets_include_c2_follower_everywhere_c1_is_recreated() -> None:
+    from pathlib import Path
+
+    # Given
+    root = Path(__file__).resolve().parents[2]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    recreate = (root / "deploy" / "compose_recreate.sh").read_text(encoding="utf-8")
+    workflow = (root / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+
+    # Then
+    c2_block = compose.split("  mhs-live-c2:\n", 1)[1].split("  capture-blue:\n", 1)[0]
+    assert "container_name: mhs-live-daemon-c2" in c2_block
+    assert "LIVE_RECORD_RUN_ID=flow_mom_c2_volclip_k075_paper_20261220" in c2_block
+    assert "LIVE_DAEMON_ROLE=follower" in c2_block
+    assert "LIVE_PRIMARY_HEARTBEAT_PATH=/app/data/state/live_daemon_heartbeat.json" in c2_block
+    assert "LIVE_HEARTBEAT_PATH=/app/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/daemon_heartbeat.json" in c2_block
+    assert "LIVE_ALERT_OUTBOX_PATH=/app/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/alert_outbox.json" in c2_block
+    assert "LIVE_VOL_AWARE_CLIP_REF=3.0" in c2_block
+    assert "LIVE_KELLY_MEAN_HAIRCUT=0.25" in c2_block
+    assert "./logs/c2:/app/logs" in c2_block
+    assert "\"--state-path\", \"/app/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/daemon_last_run.json\"" in c2_block
+    assert "mem_limit: 2g" in c2_block
+    assert "mhs-live-c2" in recreate
+    assert "mhs-live-daemon-c2" in recreate
+    assert "mhs-live-daemon-c2" in workflow
+    assert "mhs-live-c2" in workflow
+    assert "flow_mom_c2_volclip_k075_paper_20261220/daemon_heartbeat.json" in workflow

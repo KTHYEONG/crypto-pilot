@@ -196,9 +196,15 @@ jobs:
           waited=0
           while true; do
             ssh $SSH_OPTS "$REMOTE_USER@$HOST" "cat ~/crypto-pilot/data/state/live_daemon_heartbeat.json 2>/dev/null || true" > heartbeat.json
+            # C2 follower heartbeat; an empty file (first deploy, before C2 has run) is not gated.
+            ssh $SSH_OPTS "$REMOTE_USER@$HOST" "cat ~/crypto-pilot/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/daemon_heartbeat.json 2>/dev/null || true" > heartbeat_c2.json
             set +e
             python3 -m src.application.ops.daemon_idle_gate --heartbeat-file heartbeat.json --waited-s "$waited"
             rc=$?
+            if [ "$rc" -eq 0 ] && [ -s heartbeat_c2.json ]; then
+              python3 -m src.application.ops.daemon_idle_gate --heartbeat-file heartbeat_c2.json --waited-s "$waited"
+              rc=$?
+            fi
             set -e
             if [ "$rc" -eq 0 ]; then break; fi
             if [ "$rc" -ne 10 ]; then
@@ -283,11 +289,12 @@ jobs:
           vps_pull_verified '$IMAGE' '$GITHUB_SHA'
           vps_stage manifest_preflight
           CRYPTO_LIVE_IMAGE='$IMAGE:sha-$GITHUB_SHA' docker compose run --rm --no-deps -T mhs-live uv run python -m src.cli.main live manifest-check </dev/null
+          CRYPTO_LIVE_IMAGE='$IMAGE:sha-$GITHUB_SHA' docker compose run --rm --no-deps -T mhs-live-c2 uv run python -m src.cli.main live manifest-check </dev/null
           vps_promote_latest '$IMAGE' '$GITHUB_SHA'
           vps_stage recreate
           bash ~/crypto-pilot/deploy/compose_recreate.sh '$IMAGE:latest'
           vps_stage verify
-          vps_verify_stable 45 mhs-live-daemon market-normalizer
+          vps_verify_stable 45 mhs-live-daemon mhs-live-daemon-c2 market-normalizer
           systemctl --user enable --now crypto-pilot-public-archive.timer
           systemctl --user enable --now crypto-pilot-archive-mirror.timer
           systemctl --user enable --now crypto-pilot-archive-drill.timer

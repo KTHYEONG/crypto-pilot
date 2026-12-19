@@ -594,6 +594,10 @@ def dispatch_alert(
     """
     from src.live.alert_outbox import AlertOutbox, resolve_outbox_path
 
+    if getattr(settings, "daemon_role", "primary") == "follower" and getattr(settings, "record_run_id", None):
+        run_tag = str(settings.record_run_id)
+        detail = f"[{run_tag}] {detail}"
+        dedupe_key = f"{run_tag}:{dedupe_key}"
     try:
         outbox = AlertOutbox.from_settings(resolve_outbox_path(settings), settings)
         accepted = outbox.enqueue(

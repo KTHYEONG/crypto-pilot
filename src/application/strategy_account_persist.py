@@ -265,6 +265,8 @@ def _persist_account_run(request: AccountReplayRequest, strategy: Any, policy: A
         if ml_tilt_digest is not None:
             payload["ml_tilt_digest"] = ml_tilt_digest
             payload["signal_digest"] = ml_tilt_digest
+        if request.kelly_mean_haircut is not None:
+            payload["kelly_mean_haircut"] = request.kelly_mean_haircut
         if risk_overlay_digest is not None:
             payload["risk_overlay_digest"] = risk_overlay_digest
             payload["signal_digest"] = signal_digest_with_overlay(payload["signal_digest"], risk_overlay_digest)

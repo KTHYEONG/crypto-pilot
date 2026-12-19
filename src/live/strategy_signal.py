@@ -52,6 +52,7 @@ from src.market_data.binance.venue_rules import (
 )
 from src.market_data.storage.loaders import load_funding_rates
 from src.market_data.storage.ohlcv import is_temp_artifact
+from src.strategy.risk_overlays import VolAwareClipConfig
 from src.strategy.sizing import (
     account_growth_policy,
     bayesian_unit_moments,
@@ -117,6 +118,9 @@ class StrategyStepReport:
     ml_tilt_next_boundary: pd.Timestamp | None = None
     ml_tilt_next_boundary_ready: bool | None = None
     ml_tilt_next_boundary_trainable_from: pd.Timestamp | None = None
+    risk_overlay_digest: str | None = None
+    #: Effective posterior-Kelly mean haircut used for sizing (registered policy unless overridden).
+    kelly_mean_haircut: float | None = None
 
 
 def _read_unit_series(path: Path, label: str, *, artifact_key: SecretStr | None = None) -> pd.Series:
@@ -222,6 +226,8 @@ def run_strategy_signal_step(
     decision_bar_max_missing_fraction: float | None = None,
     venue_max_age: pd.Timedelta | None = None,
     ml_tilt_model_dir: Path | None = None,
+    vol_aware_clip: VolAwareClipConfig | None = None,
+    kelly_mean_haircut: float | None = None,
 ) -> StrategyStepReport:
     """Compute and persist one decision day's levered strategy target row for the runner.
 
@@ -386,6 +392,7 @@ def run_strategy_signal_step(
     book = build_live_strategy_book(
         Path(data_root), census, panel_start=panel_start, panel_end=panel_end,
         blocked_decisions=blocked_callable, ml_tilt_model_dir=ml_tilt_model_dir,
+        vol_aware_clip=vol_aware_clip,
     )
     t_proxy = time.perf_counter()
     if day not in book.unit_weights.index:
@@ -465,11 +472,14 @@ def run_strategy_signal_step(
          for symbol in census_list],
         dtype="float64",
     )
+    sizing_policy = account_growth_policy()
+    if kelly_mean_haircut is not None:
+        sizing_policy = replace(sizing_policy, mean_haircut=kelly_mean_haircut)
     exposure = choose_exposure(
         unit_values, equity, held_notional,
         book.adv.loc[day, census_list].to_numpy(dtype="float64"),
         book.daily_sigma.loc[day, census_list].to_numpy(dtype="float64"),
-        ladders, account_growth_policy(), moments,
+        ladders, sizing_policy, moments,
     )
     if not (math.isfinite(equity) and math.isfinite(exposure)):
         raise DataIntegrityError(f"non-finite sizing for {day.date()}")
@@ -493,6 +503,7 @@ def run_strategy_signal_step(
         venue_gap_excluded=tuple(sorted(gap_venue)), ml_tilt_digest=book.ml_tilt_digest,
         ml_tilt_next_boundary=next_boundary_at, ml_tilt_next_boundary_ready=next_boundary_ready,
         ml_tilt_next_boundary_trainable_from=next_trainable_at,
+        risk_overlay_digest=book.risk_overlay_digest, kelly_mean_haircut=sizing_policy.mean_haircut,
     )
     existing = load_weights_frame(Path(weights_path), artifact_key=artifact_key)
     if not existing.empty and day in existing.index:
@@ -525,6 +536,8 @@ def run_strategy_signal_step(
         "ml_tilt_next_boundary": None if report.ml_tilt_next_boundary is None else report.ml_tilt_next_boundary.isoformat(),
         "ml_tilt_next_boundary_ready": report.ml_tilt_next_boundary_ready,
         "ml_tilt_next_boundary_trainable_from": None if report.ml_tilt_next_boundary_trainable_from is None else report.ml_tilt_next_boundary_trainable_from.isoformat(),
+        "risk_overlay_digest": report.risk_overlay_digest,
+        "kelly_mean_haircut": report.kelly_mean_haircut,
         "written": report.written,
         "created_at": pd.Timestamp.now(tz="UTC").isoformat(),
     }

@@ -33,6 +33,46 @@ services:
       options:
         max-size: "10m"
         max-file: "5"
+  # flow_mom C2 paper follower: C1 book + vol-aware clip + 0.75 Kelly. Never writes shared data;
+  # waits on C1's heartbeat for each decision's refresh (see LIVE_DAEMON_ROLE).
+  mhs-live-c2:
+    image: ${CRYPTO_LIVE_IMAGE:-ghcr.io/kthyeong/crypto-pilot-live:latest}
+    user: "1001:1001"
+    container_name: mhs-live-daemon-c2
+    restart: unless-stopped
+    stop_grace_period: 120s
+    env_file: /home/ubuntu/quant-secrets/crypto-pilot.env
+    environment:
+      - CRYPTO_STRATEGY_STORE=/run/strategy-store/current
+      - HOME=/tmp
+      - UV_CACHE_DIR=/tmp/uv-cache
+      - LIVE_MODE=paper
+      - LIVE_EXECUTION_POLICY=strict_passive_repeg
+      - LIVE_PAPER_FILL_MODEL=tape_through
+      - LIVE_NOTIONAL_EQUITY_USDT=2100
+      - LIVE_RECORD_RUN_ID=flow_mom_c2_volclip_k075_paper_20261220
+      - LIVE_TAX_COLLECTION_ENABLED=false
+      - LIVE_ML_TILT_MODEL_DIR=/app/data/state/models/flow_mom_ml_tilt
+      - LIVE_UNIT_BOOTSTRAP_PATH=/app/data/state/models/flow_mom_c2_unit_returns_maker.parquet
+      - LIVE_DAEMON_ROLE=follower
+      - LIVE_PRIMARY_HEARTBEAT_PATH=/app/data/state/live_daemon_heartbeat.json
+      - LIVE_HEARTBEAT_PATH=/app/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/daemon_heartbeat.json
+      - LIVE_ALERT_OUTBOX_PATH=/app/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/alert_outbox.json
+      - LIVE_VOL_AWARE_CLIP_REF=3.0
+      - LIVE_KELLY_MEAN_HAIRCUT=0.25
+    volumes:
+      - /home/ubuntu/quant-strategy-store:/run/strategy-store:ro
+      - ./data:/app/data
+      - ./data/state:/app/data/state
+      - ./logs/c2:/app/logs
+      - ./deploy/mhs:/app/deploy/mhs
+    mem_limit: 2g
+    command: ["uv", "run", "python", "-m", "src.cli.main", "live", "daemon", "--state-path", "/app/data/state/runs/flow_mom_c2_volclip_k075_paper_20261220/daemon_last_run.json"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
   capture-blue:
     image: ghcr.io/kthyeong/crypto-pilot-live:latest
     user: "1001:1001"

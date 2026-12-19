@@ -42,6 +42,8 @@ from src.strategy.ml_tilt import (
     values_digest,
 )
 from src.strategy.release import ml_tilt_manifest, strategy_signal_digest
+from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip_digest
+from src.strategy.risk_overlays import vol_aware_clip as vol_aware_clip_weights
 from src.strategy.store import MlTiltValues, ml_tilt_values, strategy_values
 from src.strategy.targets import FLOW_MOM_TOP20, build_strategy_targets
 from src.strategy.universe import build_pit_roster
@@ -77,6 +79,8 @@ class LiveStrategyBook:
     panel_last_bar: pd.Timestamp
     #: Digest of the ML variant applied to ``unit_weights``; None for the unmodified C0 book.
     ml_tilt_digest: str | None = None
+    #: Digest of the volatility-aware clip applied to ``unit_weights``; None when no overlay.
+    risk_overlay_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +288,7 @@ def build_live_strategy_book(
     data_root: Path, census: tuple[str, ...], *, panel_start: pd.Timestamp, panel_end: pd.Timestamp,
     blocked_decisions: Callable[[pd.DatetimeIndex, tuple[str, ...]], pd.DataFrame] | None = None,
     ml_tilt_model_dir: Path | None = None,
+    vol_aware_clip: VolAwareClipConfig | None = None,
 ) -> LiveStrategyBook:
     """Rebuild the strategy book from ``data_root/ohlcv/1h`` over ``[panel_start, panel_end)``.
 
@@ -375,6 +380,13 @@ def build_live_strategy_book(
             census=tuple(census_list), blocked_frame=blocked_frame,
         )
         ml_tilt_s = time.perf_counter() - t_ml
+    overlay_digest: str | None = None
+    if vol_aware_clip is not None:
+        clipped = vol_aware_clip_weights(
+            clipped, close_c, entry_offset=pd.Timedelta(days=1, hours=int(strategy.entry_hour_utc)),
+            snapshot_hour_utc=int(strategy.snapshot_hour_utc), config=vol_aware_clip,
+        )
+        overlay_digest = vol_aware_clip_digest(vol_aware_clip)
     entries = pd.DatetimeIndex(clipped.index).tz_convert("UTC")
     decisions = entries - pd.Timedelta(days=1)
     unit_weights = pd.DataFrame(
@@ -405,6 +417,7 @@ def build_live_strategy_book(
         unit_weights=unit_weights, snapshot_closes=snapshot_closes,
         adv=adv, daily_sigma=daily_sigma,
         valid_from=valid_from, panel_last_bar=panel_last_bar, ml_tilt_digest=ml_digest,
+        risk_overlay_digest=overlay_digest,
     )
 
 

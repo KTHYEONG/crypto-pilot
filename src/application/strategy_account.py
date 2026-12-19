@@ -102,6 +102,7 @@ class AccountReplayRequest:
     ml_tilt_model_dir: Path | None = None
     expected_ml_tilt_digest: str | None = None
     vol_aware_clip: VolAwareClipConfig | None = None
+    kelly_mean_haircut: float | None = None
 
 
 def validate_account_replay_request(request: AccountReplayRequest) -> None:
@@ -136,6 +137,10 @@ def validate_account_replay_request(request: AccountReplayRequest) -> None:
         raise ValueError(f"execution must be 'taker' or 'maker', got {request.execution!r}")
     if request.policy == "fixed" and request.fixed_exposure is None:
         raise ValueError("fixed_exposure is required with policy 'fixed'")
+    if request.kelly_mean_haircut is not None and not (
+        math.isfinite(request.kelly_mean_haircut) and 0.0 <= request.kelly_mean_haircut < 1.0
+    ):
+        raise ValueError(f"kelly_mean_haircut must be finite in [0, 1), got {request.kelly_mean_haircut!r}")
     if request.fixed_exposure is not None:
         exposure = request.fixed_exposure
         if isinstance(exposure, bool) or not isinstance(exposure, (int, float)) or not math.isfinite(float(exposure)) or not float(exposure) > 0:
@@ -454,6 +459,8 @@ def run_account_replay(request: AccountReplayRequest) -> AccountReplayReport:
     from src.strategy.sizing import account_growth_policy
 
     growth_base = account_growth_policy(impact_y=request.impact_y)
+    if request.kelly_mean_haircut is not None:
+        growth_base = dataclasses.replace(growth_base, mean_haircut=request.kelly_mean_haircut)
     if request.policy == "growth":
         policy = growth_base
     else:

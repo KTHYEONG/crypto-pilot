@@ -837,12 +837,17 @@ def _unit_bootstrap_sha256(settings: LiveSettings) -> str | None:
 
 def _current_run_manifest(settings: LiveSettings, now: pd.Timestamp) -> dict[str, Any]:
     from src.live.strategy_book import live_ml_tilt_manifest  # noqa: PLC0415
+    from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip_digest  # noqa: PLC0415
     from src.strategy.store import strategy_values  # noqa: PLC0415
     from src.strategy.targets import FLOW_MOM_TOP20  # noqa: PLC0415
 
     ml: dict[str, Any] = (
         {"ml_tilt_digest": None} if settings.ml_tilt_model_dir is None
         else live_ml_tilt_manifest(Path(settings.ml_tilt_model_dir))
+    )
+    overlay_digest = (
+        None if settings.vol_aware_clip_ref is None
+        else vol_aware_clip_digest(VolAwareClipConfig(sigma_ref_annual=settings.vol_aware_clip_ref))
     )
     return {
         "run_id": settings.record_run_id,
@@ -854,6 +859,9 @@ def _current_run_manifest(settings: LiveSettings, now: pd.Timestamp) -> dict[str
         "seed_equity_usdt": settings.notional_equity_usdt,
         "unit_bootstrap_sha256": _unit_bootstrap_sha256(settings),
         **ml,
+        "risk_overlay_digest": overlay_digest,
+        "kelly_mean_haircut": settings.kelly_mean_haircut,
+        "daemon_role": settings.daemon_role,
         "git_sha": os.environ.get("GIT_SHA"),
         "started_at": now.isoformat(),
     }
@@ -880,7 +888,10 @@ def check_run_manifest_compatible(settings: LiveSettings) -> dict[str, Any] | No
         return None
     raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     current = _current_run_manifest(settings, pd.Timestamp.now(tz="UTC"))
-    compared = ("strategy_id", "name_clip", "execution_policy", "mode", "unit_bootstrap_sha256", "ml_tilt_digest")
+    compared = (
+        "strategy_id", "name_clip", "execution_policy", "mode", "unit_bootstrap_sha256", "ml_tilt_digest",
+        "risk_overlay_digest", "kelly_mean_haircut",
+    )
     mismatched = [key for key in compared if raw.get(key) != current.get(key)]
     if not mismatched:
         return None

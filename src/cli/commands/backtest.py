@@ -185,6 +185,10 @@ def add_backtest_commands(backtest_parser: argparse.ArgumentParser) -> None:
         "--vol-aware-clip-ref", type=float, default=None,
         help="Research-only per-name vol-aware clip (annualized sigma reference, e.g. 3.0); off by default.",
     )
+    account.add_argument(
+        "--kelly-mean-haircut", type=float, default=None,
+        help="Growth policy posterior-mean haircut in [0, 1); omitted uses the registered policy.",
+    )
     account.set_defaults(handler=run_account_replay_command)
     add_fill_calibration_command(sub)
     add_fill_parity_command(sub)
@@ -828,6 +832,7 @@ def run_account_replay_command(args: argparse.Namespace) -> None:
         ml_tilt_model_dir=ml_dir,
         expected_ml_tilt_digest=ml_digest,
         vol_aware_clip=_vol_aware_clip_config(args),
+        kelly_mean_haircut=getattr(args, "kelly_mean_haircut", None),
     )
     try:
         report = run_account_replay(request)

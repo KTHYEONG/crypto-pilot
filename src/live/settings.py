@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from datetime import date
@@ -262,6 +263,15 @@ class LiveSettings(BaseSettings):
     # paper/실거래 기록 실행 단위. 설정하면 전략 의존 기록이 `data/state/runs/<run_id>/`에 저장된다.
     # 전략이나 집행이 바뀌면 새 id를 쓴다. env는 LIVE_RECORD_RUN_ID.
     record_run_id: str | None = None
+    # C2 follower: waits on the primary's heartbeat for each decision's refresh and never writes shared data.
+    daemon_role: Literal["primary", "follower"] = "primary"
+    primary_heartbeat_path: str | None = None
+    follower_wait_max_s: float = 3600.0
+    follower_poll_s: float = 30.0
+    # Volatility-aware clip reference (annualized sigma); None = no overlay (registered C1 book).
+    vol_aware_clip_ref: float | None = None
+    # Posterior-Kelly mean haircut override; None = registered account growth policy.
+    kelly_mean_haircut: float | None = None
     order_journal_path: str | None = None
     weights_path: str | None = None
     journal_recovery_lookback_hours: float = 72.0
@@ -397,6 +407,22 @@ class LiveSettings(BaseSettings):
     def _validate_exec_depth_post_window(cls, value: float) -> float:
         if value < 0:
             raise ValueError(f"exec_depth_post_window_s must be >= 0, got {value!r}")
+        return value
+
+    @field_validator("follower_wait_max_s", "follower_poll_s", "vol_aware_clip_ref")
+    @classmethod
+    def _positive_finite_optional(cls, value: float | None, info: ValidationInfo) -> float | None:
+        if value is None and info.field_name == "vol_aware_clip_ref":
+            return value
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{info.field_name} must be a finite positive number, got {value!r}")
+        return value
+
+    @field_validator("kelly_mean_haircut")
+    @classmethod
+    def _bounded_kelly_haircut(cls, value: float | None) -> float | None:
+        if value is not None and not (math.isfinite(value) and 0.0 <= value < 1.0):
+            raise ValueError(f"kelly_mean_haircut must be finite in [0, 1), got {value!r}")
         return value
 
     @field_validator("record_run_id")
@@ -672,6 +698,27 @@ class LiveSettings(BaseSettings):
                 "live_testnet requires order_api_key/order_api_secret;"
                 " refusing to send mainnet api_key to the testnet venue"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _gate_follower(self) -> LiveSettings:
+        """A follower is PAPER only, bound to its own run, and waits on a heartbeat it does not write."""
+        if self.daemon_role != "follower":
+            return self
+        if self.mode is not ExecutionMode.PAPER:
+            raise ValueError("daemon_role='follower' requires mode='paper'")
+        if self.record_run_id is None:
+            raise ValueError("daemon_role='follower' requires record_run_id")
+        if self.primary_heartbeat_path is None:
+            raise ValueError("daemon_role='follower' requires primary_heartbeat_path")
+        own_heartbeat = Path(self.heartbeat_path) if self.heartbeat_path else DATA_DIR / "state" / "live_daemon_heartbeat.json"
+        if Path(self.primary_heartbeat_path).resolve() == own_heartbeat.resolve():
+            raise ValueError("follower heartbeat must differ from primary_heartbeat_path")
+        # Shared-lake and shared-alert writers belong to the primary only.
+        self.exec_depth_capture_enabled = False
+        self.recorder_watch_enabled = False
+        self.funding_prefetch_enabled = False
+        self.deadman_ping_url = None
         return self
 
     @model_validator(mode="after")

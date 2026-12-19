@@ -158,7 +158,7 @@ retire_container() {
 
 ownership_failed() {
   echo "[SYS] stage=deploy_recreate ownership=failed reason=$1"
-  docker start market-normalizer mhs-live-daemon >/dev/null 2>&1 || true
+  docker start market-normalizer mhs-live-daemon mhs-live-daemon-c2 >/dev/null 2>&1 || true
   exit 4
 }
 
@@ -166,7 +166,7 @@ root_workers() {
   local name image user
   docker ps --format '{{.Names}}' 2>/dev/null | while IFS= read -r name; do
     case "$name" in
-      market-normalizer|mhs-live-daemon|"market-capture-${new_slot}") continue ;;
+      market-normalizer|mhs-live-daemon|mhs-live-daemon-c2|"market-capture-${new_slot}") continue ;;
     esac
     image="$(docker inspect -f '{{.Config.Image}}' "$name" 2>/dev/null || true)"
     [ "$image" = "$IMAGE" ] || continue
@@ -193,9 +193,12 @@ migrate_pass2() {
   wait_root_workers || ownership_failed workers_running
   $C stop -t 30 market-normalizer || ownership_failed normalizer_stop
   $C stop -t 120 mhs-live || ownership_failed daemon_stop
+  # C2 follower runs as 1001 and may be absent on first deploy, so its stop is best-effort.
+  $C stop -t 120 mhs-live-c2 >/dev/null 2>&1 || true
   "$FIXUP" fix || ownership_failed reown
   $C up -d --no-deps --force-recreate market-normalizer || ownership_failed normalizer_up
   $C up -d --no-deps --force-recreate mhs-live || ownership_failed daemon_up
+  $C up -d --no-deps --force-recreate mhs-live-c2 || echo "[SYS] stage=deploy_recreate c2_up=failed"
   echo "[SYS] stage=deploy_recreate ownership=ok"
 }
 
@@ -241,6 +244,7 @@ fi
 
 $C up -d --no-deps --force-recreate market-normalizer
 $C up -d --no-deps --force-recreate mhs-live
+$C up -d --no-deps --force-recreate mhs-live-c2 || echo "[SYS] stage=deploy_recreate c2_up=failed"
 
 if [ "$HANDOVER_FAILED" = "1" ]; then
   exit 3
