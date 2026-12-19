@@ -245,3 +245,18 @@ def test_drill_invalid_setting_exits_1(harness: dict[str, Path], override: dict[
 
 def test_drill_script_is_executable() -> None:
     assert os.access(SCRIPT, os.X_OK)
+
+
+def test_old_drill_logs_pruned(harness: dict[str, Path]) -> None:
+    logs = harness["tmp"] / "logs"
+    stamp = time.time() - 91 * 86400
+    old_drill = logs / "crypto-pilot-archive-drill-2026-09-01.log"
+    old_mirror = logs / "crypto-pilot-archive-mirror-2026-09-01.log"
+    logs.mkdir(parents=True)
+    for path in (old_drill, old_mirror):
+        path.write_text("old\n", encoding="utf-8")
+        os.utime(path, (stamp, stamp))
+    result, _ = _run(harness)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not old_drill.exists()
+    assert old_mirror.exists()

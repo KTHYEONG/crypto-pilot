@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
@@ -445,3 +446,31 @@ def test_cut_index_sync_builds_nothing(harness: dict[str, Path]) -> None:
     result, calls = _run(harness, FAKE_RCLONE_FAIL="archive/index=10")
     assert result.returncode == 0
     assert _builds(calls) == []
+
+
+def _age_log(path: Path, days: int) -> None:
+    stamp = time.time() - days * 86400
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("old\n", encoding="utf-8")
+    os.utime(path, (stamp, stamp))
+
+
+def test_old_mirror_logs_pruned(harness: dict[str, Path]) -> None:
+    logs = harness["tmp"] / "logs"
+    old = logs / "crypto-pilot-archive-mirror-2026-09-01.log"
+    recent = logs / "crypto-pilot-archive-mirror-2026-12-01.log"
+    unrelated = logs / "other-service-2026-01-01.log"
+    _age_log(old, 91)
+    _age_log(recent, 89)
+    _age_log(unrelated, 200)
+    result, _ = _run(harness, FAKE_BUILD_SEQ="0|0|false")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not old.exists()
+    assert recent.exists()
+    assert unrelated.exists()
+
+
+def test_invalid_retention_exits_1(harness: dict[str, Path]) -> None:
+    result, calls = _run(harness, MIRROR_LOG_RETENTION_DAYS="0")
+    assert result.returncode == 1
+    assert not _argv(calls, "docker")

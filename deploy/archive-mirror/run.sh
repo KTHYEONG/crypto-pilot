@@ -26,6 +26,8 @@ MIRROR_MAX_LOCK_HOLD_SEC="${MIRROR_MAX_LOCK_HOLD_SEC:-1800}"
 MIRROR_MAX_CONFIRM_AGE_H="${MIRROR_MAX_CONFIRM_AGE_H:-72}"
 # Optional space-separated subset for a supervised run; empty means the mirror's default datasets.
 MIRROR_DATASETS="${MIRROR_DATASETS:-}"
+# Mirror session logs older than this many days are pruned at session start (other files in LOG_DIR are never touched).
+MIRROR_LOG_RETENTION_DAYS="${MIRROR_LOG_RETENTION_DAYS:-90}"
 
 ARCHIVE_ROOT="$CRYPTO_PILOT_ROOT/data/archive_mirror"
 STATUS_DIR="$ARCHIVE_ROOT/_status"
@@ -46,6 +48,12 @@ DEFERRED=0
 
 log_line() { printf '%s\n' "$1" >> "$LOG_FILE"; }
 log_rc() { log_line "[SYS] stage=archive_mirror step=$1 rc=$2"; }
+
+prune_old_logs() {
+  local rc=0
+  find "$LOG_DIR" -maxdepth 1 -type f -name 'crypto-pilot-archive-mirror-*.log' -mtime +"$MIRROR_LOG_RETENTION_DAYS" -delete || rc=$?
+  [ "$rc" -eq 0 ] || log_rc log_prune "$rc"
+}
 
 # Exit priority: capacity, anomaly, stale status, upload or probe failure, failed sources, other build code.
 finish() {
@@ -318,6 +326,12 @@ if ! flock -n "$RUN_FD"; then
   log_line "[SYS] stage=archive_mirror step=run_lock status=busy rc=75"
   exit 75
 fi
+
+if ! [[ "$MIRROR_LOG_RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]]; then
+  log_line "[SYS] stage=archive_mirror step=window status=invalid rc=1"
+  exit 1
+fi
+prune_old_logs
 
 if [ -z "$MIRROR_DEADLINE_UTC" ]; then
   if ! MIRROR_DEADLINE_UTC="$(session_end)"; then

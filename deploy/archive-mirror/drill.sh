@@ -11,6 +11,8 @@ MIRROR_REMOTE="${MIRROR_REMOTE:-gdrive:quant-lake/live/crypto-pilot/archive_mirr
 DRILL_MAX_BYTES="${DRILL_MAX_BYTES:-4294967296}"
 DRILL_FREE_FLOOR_BYTES="${DRILL_FREE_FLOOR_BYTES:-21474836480}"
 DRILL_PER_GROUP="${DRILL_PER_GROUP:-1}"
+# Drill session logs older than this many days are pruned at drill start (mirror logs are never touched).
+MIRROR_LOG_RETENTION_DAYS="${MIRROR_LOG_RETENTION_DAYS:-90}"
 
 ARCHIVE_ROOT="$CRYPTO_PILOT_ROOT/data/archive_mirror"
 DRILL_DIR="$ARCHIVE_ROOT/drill"
@@ -21,6 +23,12 @@ mkdir -p "$LOG_DIR" "$ARCHIVE_ROOT/_status" || exit 1
 cd "$CRYPTO_PILOT_ROOT" || exit 1
 
 log_line() { printf '%s\n' "$1" >> "$LOG_FILE"; }
+
+prune_old_logs() {
+  local rc=0
+  find "$LOG_DIR" -maxdepth 1 -type f -name 'crypto-pilot-archive-drill-*.log' -mtime +"$MIRROR_LOG_RETENTION_DAYS" -delete || rc=$?
+  [ "$rc" -eq 0 ] || log_line "[SYS] stage=archive_drill step=log_prune rc=$rc"
+}
 
 # Only the exact drill directory under the mirror root may be removed.
 drill_dir_ok() { [ "${DRILL_DIR##*/}" = drill ] && [ "$(dirname "$DRILL_DIR")" = "$ARCHIVE_ROOT" ]; }
@@ -39,7 +47,7 @@ mirror_cmd() {
 
 free_bytes() { df -B1 --output=avail "$ARCHIVE_ROOT" 2>/dev/null | tail -n 1 | tr -d ' '; }
 
-for setting in DRILL_MAX_BYTES DRILL_FREE_FLOOR_BYTES DRILL_PER_GROUP; do
+for setting in DRILL_MAX_BYTES DRILL_FREE_FLOOR_BYTES DRILL_PER_GROUP MIRROR_LOG_RETENTION_DAYS; do
   value="${!setting}"
   if ! [[ "$value" =~ ^[1-9][0-9]*$ ]]; then
     log_line "[SYS] stage=archive_drill step=config status=invalid name=$setting value=$value"
@@ -52,6 +60,7 @@ if ! flock -n "$LOCK_FD"; then
   log_line "[SYS] stage=archive_drill step=lock status=busy"
   exit 75
 fi
+prune_old_logs
 
 if drill_dir_ok; then rm -rf -- "$DRILL_DIR"; fi
 mkdir -p "$DRILL_DIR" || exit 1
