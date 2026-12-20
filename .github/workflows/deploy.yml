@@ -261,6 +261,9 @@ jobs:
           ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/crypto-pilot/deploy/ml-train ~/crypto-pilot/data/ml_history ~/crypto-pilot/data/state/ml_tilt_train"
           scp $SSH_OPTS deploy/ml-train/run.sh "$REMOTE_USER@$HOST:~/crypto-pilot/deploy/ml-train/run.sh.new"
           scp $SSH_OPTS deploy/ml-train/crypto-pilot-ml-train.service deploy/ml-train/crypto-pilot-ml-train.timer "$REMOTE_USER@$HOST:~/.config/systemd/user/"
+          ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/crypto-pilot/deploy/scaled-shadow"
+          scp $SSH_OPTS deploy/scaled-shadow/run.sh "$REMOTE_USER@$HOST:~/crypto-pilot/deploy/scaled-shadow/run.sh.new"
+          scp $SSH_OPTS deploy/scaled-shadow/crypto-pilot-scaled-shadow.service deploy/scaled-shadow/crypto-pilot-scaled-shadow.timer "$REMOTE_USER@$HOST:~/.config/systemd/user/"
           ssh $SSH_OPTS "$REMOTE_USER@$HOST" "mkdir -p ~/.config/vps-windows"
           scp $SSH_OPTS deploy/vps-windows/crypto-pilot.json "$REMOTE_USER@$HOST:~/.config/vps-windows/crypto-pilot.json"
 
@@ -289,6 +292,8 @@ jobs:
           chmod +x ~/crypto-pilot/deploy/archive-mirror/drill.sh
           mv -f ~/crypto-pilot/deploy/ml-train/run.sh.new ~/crypto-pilot/deploy/ml-train/run.sh
           chmod +x ~/crypto-pilot/deploy/ml-train/run.sh
+          mv -f ~/crypto-pilot/deploy/scaled-shadow/run.sh.new ~/crypto-pilot/deploy/scaled-shadow/run.sh
+          chmod +x ~/crypto-pilot/deploy/scaled-shadow/run.sh
           systemctl --user daemon-reload
           systemctl --user enable --now crypto-pilot-backup.timer
           systemctl --user enable --now crypto-pilot-liveness.timer
@@ -307,4 +312,5 @@ jobs:
           systemctl --user enable --now crypto-pilot-archive-mirror.timer
           systemctl --user enable --now crypto-pilot-archive-drill.timer
           systemctl --user enable --now crypto-pilot-ml-train.timer
+          systemctl --user enable --now crypto-pilot-scaled-shadow.timer
           EOF

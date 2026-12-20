@@ -1,0 +1,12 @@
+[Unit]
+Description=crypto-pilot scaled shadow sizing record (one-shot, low priority)
+OnFailure=kca-alert@%n.service
+
+[Service]
+Type=oneshot
+Nice=10
+# 16:30 + 40 min ends at 17:10, well before the 21:25 ML retrain; run.sh caps the run at 30 min.
+TimeoutStartSec=40min
+# 75 (EX_TEMPFAIL) means deferred for a busy lock or the quiet window; the next timer run retries.
+SuccessExitStatus=75
+ExecStart=%h/crypto-pilot/deploy/scaled-shadow/run.sh
