@@ -100,6 +100,22 @@ def pytest_configure(config: pytest.Config) -> None:
         config.option.basetemp = str(_PROC_TEMP_ROOT / "basetemp")
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    spec = os.environ.get("CI_TEST_SHARD", "")
+    if not spec:
+        return
+    from tests.fixtures.ci_shard import in_shard, parse_shard
+
+    index, total = parse_shard(spec)
+    kept: list[pytest.Item] = []
+    dropped: list[pytest.Item] = []
+    for item in items:
+        (kept if in_shard(item.nodeid, index, total) else dropped).append(item)
+    if dropped:
+        config.hook.pytest_deselected(items=dropped)
+    items[:] = kept
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
     """Clean up this process's temporary test artifacts on session finish.

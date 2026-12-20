@@ -11,17 +11,12 @@ dependencies = [
     "ccxt>=4.5.0",
     "python-dotenv>=1.0.0",
     "scipy>=1.13.0",
-    "tenacity>=8.5.0",
     "psutil>=6.0.0",
-    "tqdm>=4.67.0",
     "pydantic>=2.0.0",
     "pydantic-settings>=2.0.0",
     "cryptography>=42.0.0",
     "lightgbm>=4.5,<5",
 ]
-
-[project.optional-dependencies]
-tuning = ["optuna>=4.0.0"]
 
 [build-system]
 requires = ["setuptools>=61.0"]

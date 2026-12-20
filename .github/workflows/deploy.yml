@@ -114,11 +114,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # The suite is split across parallel runners (tests/fixtures/ci_shard.py); deploy waits for every shard.
   test:
     needs: gate
     if: ${{ needs.gate.outputs.paused != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      CI_TEST_SHARD: ${{ matrix.shard }}/3
     steps:
       - name: Checkout code
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -132,6 +139,7 @@ jobs:
         run: uv sync --frozen
 
       - name: Type check
+        if: matrix.shard == 0
         run: uv run mypy src
 
       - name: Run test suite

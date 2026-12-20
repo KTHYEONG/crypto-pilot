@@ -93,8 +93,6 @@ def test_canonical_benchmark_uses_supervisor() -> None:
 
 def test_used_dependencies_preserved() -> None:
     """Retained research and live CLIs keep their required dependencies."""
-    pyproject = _read_text(ROOT / "pyproject.toml")
-    assert "optuna" in pyproject
     from src.lab.mhs.contracts import MhsDiagnosticRequest
     from src.lab.mhs.report.persist import persist_mhs_horizon_diagnostic_report
 
