@@ -1,6 +1,8 @@
 # scratch directory for AI experimentation
 scratch/
 docs/specs/
+# private operating notes (never published)
+docs/private/
 
 # project-local machine/tool temp roots (pytest, tempfile, etc.)
 tmp/
