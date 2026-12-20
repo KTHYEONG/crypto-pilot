@@ -529,6 +529,22 @@ def _run_manifest_check(args: argparse.Namespace) -> None:  # noqa: ARG001
     sys.stdout.write(f"manifest-check ok run_id={run_id} updates={','.join(updates) or '-'}\n")
 
 
+def _run_scaled_shadow(args: argparse.Namespace) -> None:
+    import sys
+
+    from src.live.scaled_shadow import run_configured_shadow
+    from src.live.settings import LiveSettings
+
+    try:
+        lines, any_halted = run_configured_shadow(LiveSettings(), capitals=args.capitals, max_days=args.max_days)
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        raise SystemExit(2) from exc
+    sys.stdout.write("".join(f"{line}\n" for line in lines))
+    if any_halted:
+        raise SystemExit(1)
+
+
 def add_live_commands(live_parser: argparse.ArgumentParser) -> None:
     """``live`` 커맨드 그룹에 shadow-cycle/daemon 서브커맨드를 등록한다."""
 
@@ -673,3 +689,10 @@ def add_live_commands(live_parser: argparse.ArgumentParser) -> None:
         "manifest-check", help="Read-only run-manifest compatibility check for the deploy preflight"
     )
     manifest_check.set_defaults(handler=_run_manifest_check)
+
+    scaled = subparsers.add_parser(
+        "scaled-shadow", help="Append capital-scaled paper ledgers from recorded depth and tape (offline)"
+    )
+    scaled.add_argument("--capitals", type=str, default=None, help="Comma-separated capitals in USDT (default: configured capitals)")
+    scaled.add_argument("--max-days", type=int, default=None, help="Maximum decision days to process per capital in this run")
+    scaled.set_defaults(handler=_run_scaled_shadow)
