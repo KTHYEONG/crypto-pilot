@@ -56,10 +56,13 @@ def _is_cleanup_path(path: str) -> bool:
     return trade is not None and trade.group(1) not in _RESERVED_SYMBOLS
 
 
-def _index_listing(entries: Iterable[RemoteEntry]) -> dict[str, RemoteEntry]:
+def _index_listing(entries: Iterable[RemoteEntry], *, allow_identical: bool = False) -> dict[str, RemoteEntry]:
     by_path: dict[str, RemoteEntry] = {}
     for entry in entries:
         if entry.path in by_path:
+            # Drive can hold two same-named copies after an upload retry; identical copies are still one proof.
+            if allow_identical and by_path[entry.path] == entry and entry.md5 is not None:
+                continue
             raise DataIntegrityError(f"duplicate remote path: {entry.path}")
         by_path[entry.path] = entry
     return by_path
@@ -131,7 +134,7 @@ def plan_cleanup(
     sidecars = tuple(mirror_sidecars)
     if not sidecars:
         raise DataIntegrityError("empty mirror index: refusing to plan")
-    mirror_by_path = _index_listing(mirror_remote)
+    mirror_by_path = _index_listing(mirror_remote, allow_identical=True)
     if not mirror_by_path:
         raise DataIntegrityError("empty mirror listing: refusing to plan")
 
@@ -284,7 +287,9 @@ def apply_manifest(
             raise DataIntegrityError(f"candidate path outside the cleanup scope: {candidate.path}")
 
     old_now = _index_listing(list_remote_root(rclone, CLEANUP_REMOTE_ROOT, runner=runner))
-    mirror_now = _index_listing(list_remote_root(rclone, CLEANUP_MIRROR_REMOTE_ROOT, runner=runner))
+    mirror_now = _index_listing(
+        list_remote_root(rclone, CLEANUP_MIRROR_REMOTE_ROOT, runner=runner), allow_identical=True
+    )
     for candidate in manifest.candidates:
         for object_path, object_md5 in candidate.mirror_objects:
             mirror_entry = mirror_now.get(object_path)

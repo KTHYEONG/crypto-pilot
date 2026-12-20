@@ -178,6 +178,16 @@ def test_index_listing_rejects_duplicates() -> None:
         cleanup._index_listing([entry, entry])
 
 
+def test_index_listing_mirror_tolerates_identical_duplicates_only() -> None:
+    entry = RemoteEntry("objects/x.parquet", 1, "a" * 32)
+    assert cleanup._index_listing([entry, entry], allow_identical=True) == {entry.path: entry}
+    with pytest.raises(DataIntegrityError):
+        cleanup._index_listing([entry, RemoteEntry(entry.path, 1, "b" * 32)], allow_identical=True)
+    no_md5 = RemoteEntry("objects/y.parquet", 1, None)
+    with pytest.raises(DataIntegrityError):
+        cleanup._index_listing([no_md5, no_md5], allow_identical=True)
+
+
 def test_malformed_manifest_bytes_raise() -> None:
     with pytest.raises(DataIntegrityError):
         cleanup.read_manifest(b'{"created_at": "x"}')
