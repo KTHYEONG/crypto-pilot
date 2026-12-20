@@ -8,6 +8,7 @@ import math
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -27,6 +28,11 @@ from src.live.deployed_weights import append_weight_row, decision_ohlcv_close_pa
 from src.live.depth_candidates import DEPTH_CANDIDATES_NAME, write_depth_candidates
 from src.live.errors import ArtifactSealError, CausalityViolation
 from src.live.ledger import load_ledger
+from src.live.sizing_context import (
+    append_sizing_context,
+    build_sizing_context_rows,
+    sizing_context_path,
+)
 from src.live.strategy_book import (
     LiveStrategyBook,
     build_live_strategy_book,
@@ -94,6 +100,27 @@ def _write_depth_candidates_best_effort(book: LiveStrategyBook, day: pd.Timestam
         )
     except Exception as exc:
         _logger.warning("[DATA] stage=exec_depth_candidates status=write_failed error=%s", exc)
+
+
+def _sizing_context_rows_or_none(**kwargs: Any) -> pd.DataFrame | None:
+    """Build the sizing context rows; a build failure is logged and never fails the step."""
+    try:
+        return build_sizing_context_rows(**kwargs)
+    except Exception:
+        _logger.exception("[PORTFOLIO] stage=sizing_context status=build_failed")
+        return None
+
+
+def _persist_sizing_context_best_effort(
+    rows: pd.DataFrame | None, weights_path: Path, artifact_key: SecretStr | None,
+) -> None:
+    """Append the offline-replay sizing context; a sidecar failure never fails the step."""
+    if rows is None:
+        return
+    try:
+        append_sizing_context(sizing_context_path(Path(weights_path)), rows, artifact_key=artifact_key)
+    except Exception:
+        _logger.exception("[PORTFOLIO] stage=sizing_context status=write_failed")
 
 
 @dataclass(frozen=True, slots=True)
@@ -483,6 +510,12 @@ def run_strategy_signal_step(
     )
     if not (math.isfinite(equity) and math.isfinite(exposure)):
         raise DataIntegrityError(f"non-finite sizing for {day.date()}")
+    context_rows = _sizing_context_rows_or_none(
+        day=day, unit_weights=book.unit_weights, adv=book.adv, daily_sigma=book.daily_sigma,
+        snapshot_close=snap_row, positions=positions, exposure=float(exposure),
+        equity_usdt=float(equity), moments=moments, mean_haircut=sizing_policy.mean_haircut,
+        impact_y=sizing_policy.impact_y, venue_snapshot=venue_name,
+    )
     levered = unit_row[census_list] * float(exposure)
     gross = float(np.abs(levered.to_numpy(dtype="float64")).sum())
     names = int((levered.to_numpy(dtype="float64") != 0.0).sum())
@@ -507,6 +540,7 @@ def run_strategy_signal_step(
     )
     existing = load_weights_frame(Path(weights_path), artifact_key=artifact_key)
     if not existing.empty and day in existing.index:
+        _persist_sizing_context_best_effort(context_rows, Path(weights_path), artifact_key)
         _write_depth_candidates_best_effort(book, day, Path(weights_path))
         return replace(report, written=False)
     # 행 병합은 컬럼 합집합이라, 오늘 census에 없는 과거 심볼이 NaN으로 남으면 러너 사이징이 깨진다.
@@ -516,6 +550,7 @@ def run_strategy_signal_step(
     append_weight_row(Path(weights_path), day, levered, artifact_key=artifact_key)
     sizing = snap_row[[symbol for symbol in census_list if float(unit_row[symbol]) != 0.0 or symbol in positions]]
     append_weight_row(decision_ohlcv_close_path(Path(weights_path)), day, sizing, artifact_key=artifact_key)
+    _persist_sizing_context_best_effort(context_rows, Path(weights_path), artifact_key)
     _write_depth_candidates_best_effort(book, day, Path(weights_path))
     report_path = Path(weights_path).parent / STRATEGY_SIGNAL_REPORT_NAME
     payload = {

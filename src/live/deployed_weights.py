@@ -31,6 +31,10 @@ def _sibling_with_token(weights_path: Path, replacement: str) -> Path:
     return p.parent / f"{sibling}{'.enc' if sealed else ''}"
 
 
+def sibling_artifact_path(weights_path: Path, token: str) -> Path:
+    return _sibling_with_token(weights_path, token)
+
+
 def exposure_scale_path(weights_path: Path) -> Path:
     return _sibling_with_token(weights_path, "deployed_exposure_scale")
 
@@ -69,6 +73,10 @@ def _write_parquet(frame: pd.DataFrame, path: Path, artifact_key: SecretStr | No
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     durable_replace(path, lambda tmp: frame.to_parquet(tmp, index=True))
+
+
+def write_artifact_parquet(frame: pd.DataFrame, path: Path, artifact_key: SecretStr | None) -> None:
+    _write_parquet(frame, path, artifact_key)
 
 
 def load_weights_frame(path: Path, *, artifact_key: SecretStr | None = None) -> pd.DataFrame:

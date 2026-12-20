@@ -1343,3 +1343,55 @@ def test_vol_aware_clip_overlay_digest_reaches_signal_report(layout: dict[str, P
     config = VolAwareClipConfig(sigma_ref_annual=0.2)
     report = _run(_DAY, layout, vol_aware_clip=config)
     assert report.risk_overlay_digest == vol_aware_clip_digest(config)
+
+
+def test_step_writes_sizing_context_matching_report(layout: dict[str, Path]) -> None:
+    from src.live.sizing_context import load_sizing_context, sizing_context_path
+
+    report = _run(_DAY, layout)
+    context = load_sizing_context(sizing_context_path(layout["weights"]), artifact_key=None)
+    day_rows = context[context["decision_day"] == _DAY]
+    assert not day_rows.empty
+    assert day_rows["exposure"].eq(report.exposure).all()
+    assert day_rows["equity_usdt"].eq(report.equity_usdt).all()
+    assert day_rows["venue_snapshot"].eq(report.venue_snapshot).all()
+    stored = pd.read_parquet(layout["weights"]).loc[_DAY]
+    assert float(stored.abs().sum()) == pytest.approx(report.gross_weight)
+
+
+def test_step_backfills_sizing_context_on_existing_day(layout: dict[str, Path]) -> None:
+    from src.live.sizing_context import load_sizing_context, sizing_context_path
+
+    _run(_DAY, layout)
+    context_path = sizing_context_path(layout["weights"])
+    context_path.unlink()
+    rerun = _run(_DAY, layout)
+    assert rerun.written is False
+    context = load_sizing_context(context_path, artifact_key=None)
+    assert (context["decision_day"] == _DAY).any()
+
+
+def test_step_survives_corrupt_sizing_context(layout: dict[str, Path], caplog: pytest.LogCaptureFixture) -> None:
+    from src.live.sizing_context import sizing_context_path
+
+    context_path = sizing_context_path(layout["weights"])
+    context_path.parent.mkdir(parents=True, exist_ok=True)
+    context_path.write_bytes(b"not a parquet file")
+    with caplog.at_level("ERROR"):
+        report = _run(_DAY, layout)
+    assert report.written is True
+    assert _DAY in pd.read_parquet(layout["weights"]).index
+    assert any("stage=sizing_context status=write_failed" in r.getMessage() for r in caplog.records)
+
+
+def test_step_survives_sizing_context_build_failure(layout: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.live.strategy_signal as step_mod
+    from src.live.sizing_context import sizing_context_path
+
+    def _boom(**_: object) -> pd.DataFrame:
+        raise ValueError("synthetic build failure")
+
+    monkeypatch.setattr(step_mod, "build_sizing_context_rows", _boom)
+    report = _run(_DAY, layout)
+    assert report.written is True
+    assert not sizing_context_path(layout["weights"]).exists()
