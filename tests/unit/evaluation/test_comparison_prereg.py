@@ -39,7 +39,10 @@ def _prereg(**overrides) -> ComparisonPrereg:
         "baseline_signal_digest": BASE_DIGEST,
         "candidate_signal_digest": CAND_DIGEST,
         "allowed_policy_diff": ("mean_haircut",),
+        "baseline_policy": {"mean_haircut": 0.5},
+        "candidate_policy": {"mean_haircut": 0.25},
         "split": SPLIT,
+        "test_end": SPLIT + pd.Timedelta(days=90),
         "registered_at": pd.Timestamp.now(tz="UTC"),
     }
     fields.update(overrides)
@@ -159,13 +162,13 @@ def test_candidate_look_without_recorded_at_is_unprovable(tmp_path) -> None:
         register_comparison(_prereg(), root=tmp_path)
 
 
-def _account(strategy_id: str, digest: str):
+def _account(strategy_id: str, digest: str, haircut: float = 0.25):
     from src.evaluation.compare import AccountRun
 
     index = pd.date_range("2025-01-01", periods=730, freq="D", tz="UTC")
     return AccountRun(
-        run_id=f"run-{digest[:4]}", account_sha256="a" * 64, strategy_id=strategy_id, signal_digest=digest,
-        returns=pd.Series(0.001, index=index), capital=1000.0, execution={"mode": "maker"}, policy={"kind": "growth"},
+        run_id=f"run-{digest[:4]}", account_sha256="a" * 64, daily_sha256="d" * 64, strategy_id=strategy_id, signal_digest=digest,
+        returns=pd.Series(0.001, index=index), capital=1000.0, execution={"mode": "maker"}, policy={"kind": "growth", "mean_haircut": haircut},
         evaluation_start=index[0], evaluation_end=index[-1] + pd.Timedelta(days=1),
         design_data_cutoff=SPLIT, liquidated=False,
     )
@@ -178,7 +181,7 @@ def test_compare_with_prereg_refuses_out_of_store_copy(tmp_path) -> None:
     copy = tmp_path / "elsewhere.json"
     copy.write_bytes(path.read_bytes())
     with pytest.raises(DataIntegrityError, match="registered store record"):
-        compare_with_prereg(copy, _account("flow_mom_top20", BASE_DIGEST), _account("flow_mom_top20", CAND_DIGEST),
+        compare_with_prereg(copy, _account("flow_mom_top20", BASE_DIGEST, 0.5), _account("flow_mom_top20", CAND_DIGEST),
                             root=tmp_path / "store")
 
 
@@ -187,7 +190,7 @@ def test_compare_with_prereg_refuses_other_strategy(tmp_path) -> None:
 
     path = register_comparison(_prereg(), root=tmp_path)
     with pytest.raises(DataIntegrityError, match="preregistered strategy"):
-        compare_with_prereg(path, _account("flow_mom_top40_control", BASE_DIGEST),
+        compare_with_prereg(path, _account("flow_mom_top40_control", BASE_DIGEST, 0.5),
                             _account("flow_mom_top40_control", CAND_DIGEST), root=tmp_path)
 
 
@@ -196,7 +199,74 @@ def test_compare_with_prereg_sets_prereg_digest(tmp_path) -> None:
 
     path = register_comparison(_prereg(), root=tmp_path)
     prereg, result = compare_with_prereg(
-        path, _account("flow_mom_top20", BASE_DIGEST), _account("flow_mom_top20", CAND_DIGEST), root=tmp_path,
+        path, _account("flow_mom_top20", BASE_DIGEST, 0.5), _account("flow_mom_top20", CAND_DIGEST), root=tmp_path,
     )
     assert result.prereg_digest == prereg.digest
     assert not list(path.parent.glob("*.tmp"))
+
+
+def test_compare_with_prereg_refuses_unpinned_policy_value(tmp_path) -> None:
+    from src.evaluation.comparison_prereg import compare_with_prereg
+
+    path = register_comparison(_prereg(), root=tmp_path)
+    with pytest.raises(DataIntegrityError, match="mean_haircut differs from the preregistered value"):
+        compare_with_prereg(path, _account("flow_mom_top20", BASE_DIGEST, 0.5),
+                            _account("flow_mom_top20", CAND_DIGEST, 0.3), root=tmp_path)
+
+
+@pytest.mark.parametrize("pinned", [{}, {"mean_haircut": 0.25, "exposure_max": 2.0}, {"mean_haircut": True}])
+def test_candidate_policy_must_pin_allowed_keys(pinned) -> None:
+    with pytest.raises(DataIntegrityError, match="candidate_policy"):
+        _prereg(candidate_policy=pinned)
+
+
+def test_legacy_strategy_alias_rejected() -> None:
+    with pytest.raises(DataIntegrityError, match="canonical strategy id"):
+        _prereg(strategy_id="frozen_mhs_top20_v2")
+
+
+def test_post_registration_look_required_when_asked(tmp_path) -> None:
+    from src.evaluation.comparison_prereg import compare_with_prereg
+
+    path = register_comparison(_prereg(), root=tmp_path)
+    accounts = (_account("flow_mom_top20", BASE_DIGEST, 0.5), _account("flow_mom_top20", CAND_DIGEST))
+    _look(tmp_path, CAND_DIGEST, ("2025-06-01T00:00:00+00:00", "2025-12-01T00:00:00+00:00"))
+    _look(tmp_path, CAND_DIGEST, ("2026-02-01T00:00:00+00:00", "2026-03-01T00:00:00+00:00"))
+    with pytest.raises(DataIntegrityError, match="no journaled candidate look"):
+        compare_with_prereg(path, *accounts, root=tmp_path, require_post_registration_look=True)
+    _look(tmp_path, BASE_DIGEST, ("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"))
+    _look(tmp_path, CAND_DIGEST, ("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"))
+    _prereg_obj, result = compare_with_prereg(path, *accounts, root=tmp_path, require_post_registration_look=True)
+    assert result.prereg_digest is not None
+
+
+def test_compare_with_prereg_refuses_runs_ending_early(tmp_path) -> None:
+    from src.evaluation.comparison_prereg import compare_with_prereg
+
+    path = register_comparison(_prereg(test_end=SPLIT + pd.Timedelta(days=900)), root=tmp_path)
+    with pytest.raises(DataIntegrityError, match="end before the preregistered test_end"):
+        compare_with_prereg(path, _account("flow_mom_top20", BASE_DIGEST, 0.5),
+                            _account("flow_mom_top20", CAND_DIGEST), root=tmp_path)
+
+
+def test_test_end_must_follow_split() -> None:
+    with pytest.raises(DataIntegrityError, match="test_end must be after split"):
+        _prereg(test_end=SPLIT)
+
+
+def test_overlapping_look_without_recorded_at_is_unprovable_for_acceptance(tmp_path) -> None:
+    from src.evaluation.comparison_prereg import compare_with_prereg
+
+    path = register_comparison(_prereg(), root=tmp_path)
+    journal = _journal(tmp_path)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    row = {
+        "strategy_id": "flow_mom_top20", "spec_digest": "s" * 64, "signal_digest": BASE_DIGEST,
+        "window_start": "2026-01-01T00:00:00+00:00", "window_end": "2026-04-01T00:00:00+00:00",
+        "purpose": "evaluation",
+    }
+    with journal.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+    with pytest.raises(DataIntegrityError, match="freshness unprovable"):
+        compare_with_prereg(path, _account("flow_mom_top20", BASE_DIGEST, 0.5), _account("flow_mom_top20", CAND_DIGEST),
+                            root=tmp_path, require_post_registration_look=True)

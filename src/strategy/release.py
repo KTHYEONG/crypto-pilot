@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 import pandas as pd
 
 from src.common.errors import DataIntegrityError
+from src.core.params import ACCOUNT_MEAN_HAIRCUT
 from src.strategy.store import ml_tilt_values, releases_dir_of, releases_root
 
 if TYPE_CHECKING:
@@ -115,11 +116,26 @@ class MlTiltAcceptance:
     account_ml_tilt_digest: str
     prereg_verdict_sha256: str
     accepted_at: str
+    risk_overlay_digest: str | None
+    mean_haircut: float
+    comparison_digest: str | None
+    comparison_prereg_sha256: str | None
 
     def __post_init__(self) -> None:
         for name in ("definition_digest", "unit_bootstrap_sha256", "account_sha256",
                      "account_ml_tilt_digest", "prereg_verdict_sha256"):
             _require_hex64(getattr(self, name), name)
+        for name in ("risk_overlay_digest", "comparison_digest", "comparison_prereg_sha256"):
+            if getattr(self, name) is not None:
+                _require_hex64(getattr(self, name), name)
+        haircut = self.mean_haircut
+        if isinstance(haircut, bool) or not isinstance(haircut, (int, float)) or not 0 <= haircut < 1:
+            raise DataIntegrityError("ml tilt acceptance malformed: mean_haircut")
+        if (self.comparison_digest is None) != (self.comparison_prereg_sha256 is None):
+            raise DataIntegrityError("ml tilt acceptance malformed: comparison fields must be paired")
+        beyond_c1 = self.risk_overlay_digest is not None or haircut != ACCOUNT_MEAN_HAIRCUT
+        if beyond_c1 and self.comparison_digest is None:
+            raise DataIntegrityError("ml tilt acceptance malformed: beyond-C1 book requires comparison evidence")
         if not isinstance(self.models, tuple) or not self.models:
             raise DataIntegrityError("ml tilt acceptance malformed: models")
         boundaries: list[pd.Timestamp] = []

@@ -80,6 +80,7 @@ def _resolve_account_destination(*, runs_root: Path, start: pd.Timestamp, end: p
 def _export_unit_returns(
     *, equity: pd.Series, strategy_id: str, execution: str,
     start: pd.Timestamp, end: pd.Timestamp, run_dir: Path, dest: Path, ml_tilt_digest: str | None = None,
+    risk_overlay_digest: str | None = None,
 ) -> None:
     """Write the unit reference ledger daily returns with run-identity metadata."""
     import pyarrow as pa
@@ -98,6 +99,8 @@ def _export_unit_returns(
     }
     if ml_tilt_digest is not None:
         metadata["ml_tilt_digest"] = ml_tilt_digest
+    if risk_overlay_digest is not None:
+        metadata["risk_overlay_digest"] = risk_overlay_digest
     merged = dict(table.schema.metadata or {})
     merged.update({key: str(value) for key, value in metadata.items()})
     table = table.replace_schema_metadata(merged)
@@ -297,6 +300,7 @@ def _persist_account_run(request: AccountReplayRequest, strategy: Any, policy: A
                 equity=unit.daily_equity, strategy_id=strategy.strategy_id, execution=request.execution,
                 start=request.evaluation_start, end=request.evaluation_end, run_dir=run_dir,
                 dest=Path(request.export_unit_returns), ml_tilt_digest=ml_tilt_digest,
+                risk_overlay_digest=risk_overlay_digest,
             )
         if run_dir.parent == request.runs_root:
             append_backtest_index(

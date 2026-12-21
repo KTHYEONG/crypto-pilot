@@ -11,6 +11,7 @@ import pytest
 
 import src.strategy.release as release_mod
 from src.common.errors import DataIntegrityError
+from src.core.params import ACCOUNT_MEAN_HAIRCUT
 from src.strategy.release import (
     EvaluationCriteria,
     ImplementationAmendment,
@@ -565,6 +566,10 @@ def _ml_block(**overrides) -> release_mod.MlTiltAcceptance:
         "account_ml_tilt_digest": "c" * 64,
         "prereg_verdict_sha256": "e" * 64,
         "accepted_at": "2026-11-08T00:00:00+00:00",
+        "risk_overlay_digest": None,
+        "mean_haircut": ACCOUNT_MEAN_HAIRCUT,
+        "comparison_digest": None,
+        "comparison_prereg_sha256": None,
     }
     fields.update(overrides)
     return release_mod.MlTiltAcceptance(**fields)
@@ -615,11 +620,62 @@ def test_ml_acceptance_round_trip_preserves_other_keys(tmp_path) -> None:
         {"accepted_at": ""},
         {"accepted_at": "2026-11-08T00:00:00"},
         {"models": (("2026-10-01T00:00:00+00:00", "1" * 64), ("2026-11-01T00:00:00+00:00", "2" * 64), ("2026-12-01T00:00:00+00:00", "A" * 64))},
+        {"risk_overlay_digest": "XYZ"},
+        {"mean_haircut": 1.0},
+        {"mean_haircut": float("nan")},
+        {"mean_haircut": True},
+        {"comparison_digest": "c" * 64},
+        {"comparison_prereg_sha256": "c" * 64},
     ],
 )
 def test_ml_acceptance_malformed_fails_closed(overrides) -> None:
     with pytest.raises(DataIntegrityError, match="ml tilt acceptance malformed"):
         _ml_block(**overrides)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"risk_overlay_digest": "9" * 64},
+        {"mean_haircut": 0.25},
+        {"risk_overlay_digest": "9" * 64, "mean_haircut": 0.25},
+    ],
+)
+def test_beyond_c1_requires_comparison(overrides) -> None:
+    with pytest.raises(DataIntegrityError, match="beyond-C1 book requires comparison evidence"):
+        _ml_block(**overrides)
+
+
+def test_beyond_c1_with_comparison_is_accepted() -> None:
+    block = _ml_block(risk_overlay_digest="9" * 64, mean_haircut=0.25, comparison_digest="c" * 64,
+                      comparison_prereg_sha256="a" * 64)
+    assert block.comparison_digest == "c" * 64
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"comparison_digest": "c" * 64},
+        {"comparison_prereg_sha256": "a" * 64},
+    ],
+)
+def test_comparison_fields_paired(overrides) -> None:
+    with pytest.raises(DataIntegrityError, match="comparison fields must be paired"):
+        _ml_block(**overrides)
+
+
+def test_old_block_without_new_keys_refused(tmp_path) -> None:
+    root = _accepted_root(tmp_path)
+    path = release_path("flow_mom_top20", root=root)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    block = dataclasses.asdict(_ml_block())
+    block["models"] = [list(pair) for pair in block["models"]]
+    for key in ("risk_overlay_digest", "mean_haircut", "comparison_digest", "comparison_prereg_sha256"):
+        block.pop(key)
+    raw["ml_tilt_acceptance"] = block
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(DataIntegrityError, match="keys"):
+        load_release("flow_mom_top20", root=root)
 
 
 def test_ml_acceptance_extra_key_fails_closed(tmp_path) -> None:

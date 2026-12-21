@@ -118,6 +118,11 @@ def release_gate_check(settings: Any, *, root: Path | None = None) -> PreflightC
                 name="release_gate", passed=False,
                 detail=f"[RISK] strategy {release.strategy_id} has no ACCEPT verdict (verdict={release.verdict})",
             )
+        if getattr(settings, "vol_aware_clip_ref", None) is not None or getattr(settings, "kelly_mean_haircut", None) is not None:
+            return PreflightCheck(
+                name="release_gate", passed=False,
+                detail="[RISK] risk overlay or kelly haircut needs an ML tilt acceptance that binds it",
+            )
         bootstrap_digest = _unit_bootstrap_sha256(settings)
         if bootstrap_digest is None or release.evaluation_digest is None:
             raise DataIntegrityError("accepted release requires evaluation and unit-bootstrap digests")
@@ -144,8 +149,9 @@ def release_gate_check(settings: Any, *, root: Path | None = None) -> PreflightC
 
 
 def _ml_tilt_mismatch(settings: Any, acceptance: Any, manifest: dict[str, Any]) -> str | None:
-    from src.live.runner import _unit_bootstrap_sha256
+    from src.live.runner import _unit_bootstrap_sha256, live_risk_overlay_digest
     from src.strategy.release import ml_tilt_models_cover
+    from src.strategy.sizing import account_growth_policy
 
     if manifest["ml_tilt_definition"] != acceptance.definition_digest:
         return "[RISK] ml tilt definition differs from the accepted release"
@@ -157,6 +163,14 @@ def _ml_tilt_mismatch(settings: Any, acceptance: Any, manifest: dict[str, Any]) 
         return "[RISK] daemon capital differs from the accepted capital"
     if str(settings.execution_policy) != acceptance.execution_policy:
         return "[RISK] daemon execution policy differs from the accepted release"
+    if live_risk_overlay_digest(settings) != acceptance.risk_overlay_digest:
+        return "[RISK] risk overlay differs from the accepted release"
+    live_haircut = (
+        settings.kelly_mean_haircut if settings.kelly_mean_haircut is not None
+        else account_growth_policy().mean_haircut
+    )
+    if live_haircut != acceptance.mean_haircut:
+        return "[RISK] kelly mean haircut differs from the accepted release"
     return None
 
 

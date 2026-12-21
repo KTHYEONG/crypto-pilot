@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 from collections.abc import Mapping
@@ -60,6 +61,7 @@ class ComparisonCriteria:
 class AccountRun:
     run_id: str
     account_sha256: str
+    daily_sha256: str
     strategy_id: str
     signal_digest: str
     returns: pd.Series
@@ -85,6 +87,8 @@ class ComparisonResult:
     checks: tuple[CheckResult, ...]
     baseline_account_sha256: str
     candidate_account_sha256: str
+    baseline_daily_sha256: str
+    candidate_daily_sha256: str
     allowed_policy_diff: tuple[str, ...]
     prereg_digest: str | None = None
 
@@ -102,6 +106,8 @@ class ComparisonResult:
             "checks": [asdict(check) for check in self.checks],
             "baseline_account_sha256": self.baseline_account_sha256,
             "candidate_account_sha256": self.candidate_account_sha256,
+            "baseline_daily_sha256": self.baseline_daily_sha256,
+            "candidate_daily_sha256": self.candidate_daily_sha256,
             "allowed_policy_diff": list(self.allowed_policy_diff),
             "prereg_digest": self.prereg_digest,
         }
@@ -153,7 +159,8 @@ def load_account_run(run_dir: Path) -> AccountRun:
     root = Path(run_dir)
     try:
         payload = json.loads((root / "account.json").read_text(encoding="utf-8"))
-        frame = pd.read_parquet(root / "account_daily.parquet")
+        daily_bytes = (root / "account_daily.parquet").read_bytes()
+        frame = pd.read_parquet(io.BytesIO(daily_bytes))
         capital = float(payload["capital"])
         returns = deployed_returns_from_equity(frame, capital, "account_returns")
         if not (returns.index.is_unique and returns.index.is_monotonic_increasing):
@@ -164,6 +171,7 @@ def load_account_run(run_dir: Path) -> AccountRun:
         if not isinstance(execution, Mapping) or not isinstance(policy, Mapping):
             raise DataIntegrityError("execution and policy must be mappings")
         account_sha256 = hashlib.sha256((root / "account.json").read_bytes()).hexdigest()
+        daily_sha256 = hashlib.sha256(daily_bytes).hexdigest()
         signal_digest = payload["signal_digest"]
         if not isinstance(signal_digest, str) or not signal_digest:
             raise DataIntegrityError("account signal_digest must be a non-empty string")
@@ -173,6 +181,7 @@ def load_account_run(run_dir: Path) -> AccountRun:
         return AccountRun(
             run_id=root.name,
             account_sha256=account_sha256,
+            daily_sha256=daily_sha256,
             strategy_id=strategy_id,
             signal_digest=signal_digest,
             returns=returns,
@@ -289,6 +298,8 @@ def _result(
         checks=checks,
         baseline_account_sha256=baseline.account_sha256,
         candidate_account_sha256=candidate.account_sha256,
+        baseline_daily_sha256=baseline.daily_sha256,
+        candidate_daily_sha256=candidate.daily_sha256,
         allowed_policy_diff=allowed_policy_diff,
     )
 

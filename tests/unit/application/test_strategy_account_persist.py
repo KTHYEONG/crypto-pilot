@@ -282,3 +282,17 @@ def test_account_statistics_rejects_misaligned_stress_and_unknown_funding(tmp_pa
     base.funding_by_symbol_daily = pd.DataFrame({"AAA": [0, float("nan")]}, index=dates)
     with pytest.raises(persist_mod.AccountReplayError, match="non-finite funding"):
         persist_mod._account_path_statistics(unit=base, result=base, stress=base, request=_account_request(tmp_path), strategy=FLOW_MOM_TOP20_ACCOUNT_UNIT)
+
+
+def test_export_unit_returns_stamps_overlay_digest(tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+
+    from src.application.strategy_account_persist import _export_unit_returns
+
+    equity = pd.Series([100.0, 101.0, 102.0], index=pd.date_range("2025-01-01", periods=3, freq="D", tz="UTC"))
+    common = {"equity": equity, "strategy_id": "flow_mom_top20", "execution": "maker",
+              "start": equity.index[0], "end": equity.index[-1], "run_dir": tmp_path}
+    _export_unit_returns(**common, dest=tmp_path / "with.parquet", risk_overlay_digest="9" * 64)
+    _export_unit_returns(**common, dest=tmp_path / "without.parquet")
+    assert pq.read_metadata(tmp_path / "with.parquet").metadata[b"risk_overlay_digest"] == b"9" * 64
+    assert b"risk_overlay_digest" not in pq.read_metadata(tmp_path / "without.parquet").metadata

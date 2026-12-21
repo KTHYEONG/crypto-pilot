@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 import pandas as pd
 
 from src.live.preflight import run_preflight
@@ -591,6 +592,7 @@ def _ml_root(tmp_path, *, block: bool = True):
     """Accepted C0 release with an ML tilt acceptance recorded for the default fixture daemon settings."""
     import hashlib
 
+    from src.core.params import ACCOUNT_MEAN_HAIRCUT
     from src.strategy.release import MlTiltAcceptance, record_ml_tilt_acceptance
 
     root = _release_root_with_verdict(tmp_path / "ml", "accept", evaluation_digest="eval-abc")
@@ -610,6 +612,10 @@ def _ml_root(tmp_path, *, block: bool = True):
                 account_ml_tilt_digest="f" * 64,
                 prereg_verdict_sha256="3" * 64,
                 accepted_at="2026-11-08T00:00:00+00:00",
+                risk_overlay_digest=None,
+                mean_haircut=ACCOUNT_MEAN_HAIRCUT,
+                comparison_digest=None,
+                comparison_prereg_sha256=None,
             ),
             root=root,
         )
@@ -640,6 +646,63 @@ def test_ml_gate_passes_on_full_match(tmp_path, monkeypatch) -> None:
     check = release_gate_check(settings, root=root)
     assert check.passed is True
     assert "ml_tilt accepted" in check.detail
+
+
+def test_mainnet_refuses_overlay_not_accepted(tmp_path, monkeypatch) -> None:
+    from src.live.preflight import release_gate_check
+
+    root, settings = _ml_root(tmp_path)
+    settings.vol_aware_clip_ref = 0.6
+    _patch_manifest(monkeypatch, _ml_manifest(models=_ML_MODELS[:1]))
+    check = release_gate_check(settings, root=root)
+    assert check.passed is False
+    assert "risk overlay" in check.detail
+
+
+def test_mainnet_refuses_haircut_not_accepted(tmp_path, monkeypatch) -> None:
+    from src.live.preflight import release_gate_check
+
+    root, settings = _ml_root(tmp_path)
+    settings.kelly_mean_haircut = 0.25
+    _patch_manifest(monkeypatch, _ml_manifest(models=_ML_MODELS[:1]))
+    check = release_gate_check(settings, root=root)
+    assert check.passed is False
+    assert "haircut" in check.detail
+
+
+def test_mainnet_passes_matching_c2_binding(tmp_path, monkeypatch) -> None:
+    import hashlib
+
+    from src.live.preflight import release_gate_check
+    from src.live.runner import live_risk_overlay_digest
+    from src.strategy.release import MlTiltAcceptance, record_ml_tilt_acceptance
+
+    root, settings = _ml_root(tmp_path, block=False)
+    settings.vol_aware_clip_ref = 0.6
+    settings.kelly_mean_haircut = 0.25
+    record_ml_tilt_acceptance(
+        "flow_mom_top20",
+        MlTiltAcceptance(
+            definition_digest="d" * 64,
+            models=_ML_MODELS[:1],
+            unit_bootstrap_sha256=hashlib.sha256(b"bootstrap fixture").hexdigest(),
+            target_capital_usdt=1000.0,
+            execution_policy="strict_passive_repeg",
+            account_run="run-c2",
+            account_sha256="2" * 64,
+            account_ml_tilt_digest="f" * 64,
+            prereg_verdict_sha256="3" * 64,
+            accepted_at="2026-11-08T00:00:00+00:00",
+            risk_overlay_digest=live_risk_overlay_digest(settings),
+            mean_haircut=0.25,
+            comparison_digest="4" * 64,
+            comparison_prereg_sha256="5" * 64,
+        ),
+        root=root,
+    )
+    _patch_manifest(monkeypatch, _ml_manifest(models=_ML_MODELS[:1]))
+    check = release_gate_check(settings, root=root)
+    assert check.passed is True
 
 
 def test_ml_gate_passes_on_appended_model(tmp_path, monkeypatch) -> None:
@@ -719,3 +782,21 @@ def test_ml_gate_fails_closed_on_manifest_error(tmp_path, monkeypatch) -> None:
     check = release_gate_check(settings, root=root)
     assert check.passed is False
     assert "failed closed" in check.detail
+
+
+@pytest.mark.parametrize(("field", "value"), [("vol_aware_clip_ref", 0.8), ("kelly_mean_haircut", 0.25)])
+def test_release_gate_non_ml_mainnet_refuses_unbound_sizing_knobs(tmp_path, field, value) -> None:
+    """Without an ML tilt acceptance nothing binds the overlay or haircut, so mainnet refuses them."""
+    from src.live.preflight import release_gate_check
+    from src.strategy.release import load_release, record_acceptance
+
+    root = _release_root_with_verdict(tmp_path, "none")
+    release = load_release("flow_mom_top20", root=root)
+    record_acceptance("flow_mom_top20", spec_digest=release.spec_digest, evaluation_digest="eval-abc", root=root)
+    settings = _live_settings_for_tax_gate(tmp_path, "live_mainnet", enabled=True)
+    settings.execution_policy = "strict_passive_repeg"
+    settings.notional_equity_usdt = 1000
+    setattr(settings, field, value)
+    check = release_gate_check(settings, root=root)
+    assert check.passed is False
+    assert "needs an ML tilt acceptance" in check.detail

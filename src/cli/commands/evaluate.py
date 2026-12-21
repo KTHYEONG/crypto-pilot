@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,8 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     accept.add_argument("--models", required=True, help="ML tilt model directory the account run replayed.")
     accept.add_argument("--bootstrap", required=True, help="Plain (non-sealed) unit bootstrap parquet path.")
     accept.add_argument("--execution-policy", required=True, help="Daemon execution policy, compared verbatim by the release gate.")
+    accept.add_argument("--baseline-run", default=None, help="Finished baseline `backtest account` run (required with --comparison-prereg).")
+    accept.add_argument("--comparison-prereg", default=None, help="Registered comparison JSON from `compare-register` (must PASS).")
     accept.add_argument("--write", action="store_true", default=False, help="Write the block into the active store working tree.")
     accept.set_defaults(handler=run_ml_tilt_accept_command)
     compare = sub.add_parser(
@@ -91,7 +94,11 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     register.add_argument("--baseline-digest", required=True, help="Baseline signal digest (hex64).")
     register.add_argument("--candidate-digest", required=True, help="Candidate signal digest (hex64).")
     register.add_argument("--split", required=True, help="UTC reference/test split timestamp.")
-    register.add_argument("--allow-policy-diff", nargs="*", default=[], help="Policy keys allowed to differ.")
+    register.add_argument("--test-end", required=True, help="UTC exclusive end of the preregistered test window.")
+    register.add_argument("--allow-policy-diff", nargs="*", default=[],
+                          help="Candidate policy values allowed to differ from the baseline, as key=<json value>.")
+    register.add_argument("--baseline-policy", nargs="*", default=[],
+                          help="Baseline values for the same keys, as key=<json value>.")
     register.set_defaults(handler=run_evaluate_compare_register_command)
 
 
@@ -575,7 +582,9 @@ def run_evaluate_compare_command(args: argparse.Namespace) -> None:
     test_end = pd.Timestamp(args.test_end) if args.test_end else None
     try:
         if prereg_arg is not None:
-            _prereg, result = compare_with_prereg(Path(prereg_arg), baseline, candidate, test_end=test_end)
+            if test_end is not None:
+                raise DataIntegrityError("--prereg fixes the test window; omit --test-end")
+            _prereg, result = compare_with_prereg(Path(prereg_arg), baseline, candidate)
         else:
             criteria = load_comparison_criteria(Path(args.criteria))
             split = pd.Timestamp(args.split) if args.split else None
@@ -606,6 +615,8 @@ def run_evaluate_compare_command(args: argparse.Namespace) -> None:
                 "test_days": result.test_days,
                 "baseline_account_sha256": result.baseline_account_sha256,
                 "candidate_account_sha256": result.candidate_account_sha256,
+                "baseline_daily_sha256": result.baseline_daily_sha256,
+                "candidate_daily_sha256": result.candidate_daily_sha256,
                 "prereg_digest": result.prereg_digest,
                 "allowed_policy_diff": list(result.allowed_policy_diff),
                 "checks": [
@@ -624,6 +635,19 @@ def run_evaluate_compare_command(args: argparse.Namespace) -> None:
     raise SystemExit(_EXIT_BY_COMPARISON[str(result.verdict)])
 
 
+def _parse_pinned_policy(items: list[str]) -> dict[str, object]:
+    pinned: dict[str, object] = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not key or key in pinned:
+            raise DataIntegrityError(f"--allow-policy-diff expects unique key=<json value>, got {item!r}")
+        try:
+            pinned[key] = json.loads(raw)
+        except ValueError as exc:
+            raise DataIntegrityError(f"--allow-policy-diff value is not JSON: {item!r}") from exc
+    return pinned
+
+
 def run_evaluate_compare_register_command(args: argparse.Namespace) -> None:
     """Freeze a comparison preregistration in the active private store and print its path and digest."""
     from src.evaluation.compare import load_comparison_criteria
@@ -632,15 +656,21 @@ def run_evaluate_compare_register_command(args: argparse.Namespace) -> None:
 
     try:
         refuse_example_store("comparison registration")
+        pinned = _parse_pinned_policy(args.allow_policy_diff)
+        baseline_pinned = _parse_pinned_policy(getattr(args, "baseline_policy", None) or [])
         split = pd.Timestamp(args.split)
+        test_end = pd.Timestamp(args.test_end)
         prereg = ComparisonPrereg(
             name=args.name,
             strategy_id=args.strategy,
             criteria=load_comparison_criteria(Path(args.criteria)),
             baseline_signal_digest=args.baseline_digest,
             candidate_signal_digest=args.candidate_digest,
-            allowed_policy_diff=tuple(sorted(set(args.allow_policy_diff))),
+            allowed_policy_diff=tuple(sorted(pinned)),
+            baseline_policy=baseline_pinned,
+            candidate_policy=pinned,
             split=split if split.tzinfo is not None else split.tz_localize("UTC"),
+            test_end=test_end if test_end.tzinfo is not None else test_end.tz_localize("UTC"),
             registered_at=pd.Timestamp.now(tz="UTC"),
         )
         path = register_comparison(prereg)
@@ -669,6 +699,7 @@ def _bootstrap_provenance_ok(bootstrap: Path, account: dict[str, Any], manifest:
         and meta.get("strategy_id") == FLOW_MOM_TOP20.strategy_id
         and meta.get("evaluation_start") == account.get("evaluation_start")
         and meta.get("evaluation_end") == account.get("evaluation_end")
+        and meta.get("risk_overlay_digest") == account.get("risk_overlay_digest")
     )
 
 
@@ -692,7 +723,12 @@ def _ml_tilt_checks(args: argparse.Namespace, account: dict[str, Any], manifest:
 
 def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
     """Validate the C1 evidence triple and return the acceptance block fields; raises SystemExit on any refusal."""
+    from src.core.params import ACCOUNT_MEAN_HAIRCUT  # noqa: PLC0415
+    from src.evaluation.compare import ComparisonVerdict, load_account_run  # noqa: PLC0415
+    from src.evaluation.comparison_prereg import compare_with_prereg  # noqa: PLC0415
     from src.strategy.release import ML_TILT_PREREG_VERDICT_RELPATH, load_release, ml_tilt_manifest  # noqa: PLC0415
+    from src.strategy.risk_overlays import signal_digest_with_overlay  # noqa: PLC0415
+    from src.strategy.sizing import account_growth_policy  # noqa: PLC0415
     from src.strategy.store import strategy_store_root  # noqa: PLC0415
 
     bootstrap = Path(args.bootstrap)
@@ -703,7 +739,10 @@ def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit("ml-tilt-accept refused: base release is not accepted")
     account_run = Path(args.account_run)
     account_path = account_run / "account.json"
-    account = json.loads(account_path.read_text(encoding="utf-8"))
+    account_bytes = account_path.read_bytes()
+    account = json.loads(account_bytes.decode("utf-8"))
+    account_sha256 = hashlib.sha256(account_bytes).hexdigest()
+    bootstrap_sha256 = _sha256_file(bootstrap)
     manifest = ml_tilt_manifest(Path(args.models))
     accepted_policy = str(release.sizing.get("execution_policy", ""))
     failed = [name for name, ok in _ml_tilt_checks(args, account, manifest, accepted_policy).items() if not ok]
@@ -713,17 +752,58 @@ def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
     verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
     if verdict["C1"]["PASS"] is not True:
         raise SystemExit("ml-tilt-accept refused: preregistered C1 verdict is not PASS")
+    overlay_digest = account.get("risk_overlay_digest")
+    if account.get("signal_digest") != signal_digest_with_overlay(manifest["ml_tilt_digest"], overlay_digest):
+        raise SystemExit("ml-tilt-accept refused: account signal digest does not bind the ML tilt and overlay digests")
+    raw_haircut = account["policy"]["mean_haircut"]
+    if isinstance(raw_haircut, bool) or not isinstance(raw_haircut, (int, float)) or not math.isfinite(raw_haircut):
+        raise SystemExit("ml-tilt-accept refused: account policy mean_haircut must be a finite number")
+    mean_haircut = float(raw_haircut)
+    live_policy = {key: value for key, value in asdict(account_growth_policy()).items() if key != "mean_haircut"}
+    if {key: value for key, value in account["policy"].items() if key != "mean_haircut"} != live_policy:
+        raise SystemExit("ml-tilt-accept refused: account policy differs from the live growth policy beyond mean_haircut")
+    beyond_c1 = overlay_digest is not None or mean_haircut != ACCOUNT_MEAN_HAIRCUT
+    baseline_arg = getattr(args, "baseline_run", None)
+    prereg_arg = getattr(args, "comparison_prereg", None)
+    if (baseline_arg is None) != (prereg_arg is None):
+        raise SystemExit("ml-tilt-accept refused: --baseline-run and --comparison-prereg must be given together")
+    if beyond_c1 and baseline_arg is None:
+        raise SystemExit("ml-tilt-accept refused: beyond-C1 book requires --baseline-run and --comparison-prereg")
+    comparison_digest: str | None = None
+    comparison_prereg_sha: str | None = None
+    if baseline_arg is not None and prereg_arg is not None:
+        baseline = load_account_run(Path(baseline_arg))
+        candidate = load_account_run(account_run)
+        if candidate.account_sha256 != account_sha256:
+            raise SystemExit("ml-tilt-accept refused: account run changed during acceptance")
+        prereg, comparison = compare_with_prereg(
+            Path(prereg_arg), baseline, candidate, require_post_registration_look=True,
+        )
+        if prereg.split < max(candidate.design_data_cutoff, release.design_data_cutoff):
+            raise SystemExit("ml-tilt-accept refused: preregistered test window must start at or after the design cutoff")
+        if "mean_haircut" not in prereg.allowed_policy_diff:
+            raise SystemExit("ml-tilt-accept refused: comparison prereg must pin mean_haircut for both runs")
+        if comparison.verdict != ComparisonVerdict.PASS:
+            raise SystemExit(f"ml-tilt-accept refused: preregistered comparison verdict is {comparison.verdict}")
+        comparison_digest = comparison.digest
+        comparison_prereg_sha = _sha256_file(Path(prereg_arg))
+    if _sha256_file(bootstrap) != bootstrap_sha256:
+        raise SystemExit("ml-tilt-accept refused: bootstrap changed during acceptance")
     return {
         "definition_digest": manifest["ml_tilt_definition"],
         "models": [(boundary, sha) for boundary, sha in manifest["ml_tilt_models"]],
-        "unit_bootstrap_sha256": _sha256_file(Path(args.bootstrap)),
+        "unit_bootstrap_sha256": bootstrap_sha256,
         "target_capital_usdt": float(account["capital"]),
         "execution_policy": accepted_policy,
         "account_run": account_run.name,
-        "account_sha256": _sha256_file(account_path),
+        "account_sha256": account_sha256,
         "account_ml_tilt_digest": manifest["ml_tilt_digest"],
         "prereg_verdict_sha256": _sha256_file(verdict_path),
         "accepted_at": pd.Timestamp.now(tz="UTC").isoformat(),
+        "risk_overlay_digest": overlay_digest,
+        "mean_haircut": mean_haircut,
+        "comparison_digest": comparison_digest,
+        "comparison_prereg_sha256": comparison_prereg_sha,
     }
 
 

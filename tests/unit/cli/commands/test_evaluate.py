@@ -1121,7 +1121,10 @@ def _register_prereg(tmp_path: Path, monkeypatch, *, candidate_digest: str) -> t
         baseline_signal_digest="1" * 64,
         candidate_signal_digest=candidate_digest,
         allowed_policy_diff=(),
+        baseline_policy={},
+        candidate_policy={},
         split=pd.Timestamp("2024-10-01", tz="UTC"),
+        test_end=pd.Timestamp("2024-12-01", tz="UTC"),
         registered_at=pd.Timestamp.now(tz="UTC"),
     )
     return register_comparison(prereg, root=store), prereg.digest
@@ -1189,7 +1192,9 @@ def _compare_register_args(tmp_path: Path, **overrides) -> argparse.Namespace:
     fields = {
         "name": "sizing_c2", "strategy": "flow_mom_top20", "criteria": str(criteria),
         "baseline_digest": "1" * 64, "candidate_digest": "2" * 64, "split": "2024-10-01",
-        "allow_policy_diff": ["mean_haircut"],
+        "test_end": "2024-12-01",
+        "allow_policy_diff": ["mean_haircut=0.25"],
+        "baseline_policy": ["mean_haircut=0.5"],
     }
     fields.update(overrides)
     return argparse.Namespace(**fields)
@@ -1213,7 +1218,16 @@ def test_compare_register_writes_prereg_in_store(tmp_path, monkeypatch, capsys) 
     loaded = load_comparison_prereg(path)
     assert loaded.split == pd.Timestamp("2024-10-01", tz="UTC")
     assert loaded.allowed_policy_diff == ("mean_haircut",)
+    assert dict(loaded.candidate_policy) == {"mean_haircut": 0.25}
     assert f"digest={loaded.digest}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("item", ["mean_haircut", "=0.25", "mean_haircut=not-json"])
+def test_compare_register_rejects_malformed_pinned_policy(tmp_path, monkeypatch, item) -> None:
+    monkeypatch.setenv("CRYPTO_STRATEGY_STORE", str(tmp_path / "store"))
+    _bypass_store_guard(monkeypatch)
+    with pytest.raises(SystemExit, match="allow-policy-diff"):
+        evaluate_mod.run_evaluate_compare_register_command(_compare_register_args(tmp_path, allow_policy_diff=[item]))
 
 
 def test_compare_register_refuses_example_store(tmp_path, monkeypatch) -> None:
@@ -1233,3 +1247,15 @@ def test_compare_register_rejects_bad_digest(tmp_path, monkeypatch) -> None:
     _bypass_store_guard(monkeypatch)
     with pytest.raises(SystemExit, match="compare-register refused"):
         evaluate_mod.run_evaluate_compare_register_command(_compare_register_args(tmp_path, baseline_digest="xyz"))
+
+
+def test_compare_with_prereg_rejects_test_end_override(tmp_path, monkeypatch) -> None:
+    _patch_compare(tmp_path, monkeypatch)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    _write_compare_run(base, signal_digest="1" * 64)
+    _write_compare_run(cand, signal_digest="2" * 64)
+    prereg_path, _ = _register_prereg(tmp_path, monkeypatch, candidate_digest="2" * 64)
+    args = _compare_args(base, cand, prereg_path)
+    args.test_end = "2024-11-01"
+    with pytest.raises(SystemExit, match="omit --test-end"):
+        evaluate_mod.run_evaluate_compare_command(args)
