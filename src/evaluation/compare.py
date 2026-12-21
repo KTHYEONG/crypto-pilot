@@ -60,6 +60,8 @@ class ComparisonCriteria:
 class AccountRun:
     run_id: str
     account_sha256: str
+    strategy_id: str
+    signal_digest: str
     returns: pd.Series
     capital: float
     execution: Mapping[str, object]
@@ -83,6 +85,8 @@ class ComparisonResult:
     checks: tuple[CheckResult, ...]
     baseline_account_sha256: str
     candidate_account_sha256: str
+    allowed_policy_diff: tuple[str, ...]
+    prereg_digest: str | None = None
 
     @property
     def digest(self) -> str:
@@ -98,6 +102,8 @@ class ComparisonResult:
             "checks": [asdict(check) for check in self.checks],
             "baseline_account_sha256": self.baseline_account_sha256,
             "candidate_account_sha256": self.candidate_account_sha256,
+            "allowed_policy_diff": list(self.allowed_policy_diff),
+            "prereg_digest": self.prereg_digest,
         }
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -113,6 +119,10 @@ def load_comparison_criteria(path: Path) -> ComparisonCriteria:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise DataIntegrityError(f"comparison criteria unreadable: {path}: {exc}") from exc
+    return comparison_criteria_from_mapping(raw)
+
+
+def comparison_criteria_from_mapping(raw: object) -> ComparisonCriteria:
     if not isinstance(raw, dict) or set(raw) != set(_CRITERIA_FIELDS):
         missing = sorted(set(_CRITERIA_FIELDS) - set(raw)) if isinstance(raw, dict) else list(_CRITERIA_FIELDS)
         extra = sorted(set(raw) - set(_CRITERIA_FIELDS)) if isinstance(raw, dict) else []
@@ -154,9 +164,17 @@ def load_account_run(run_dir: Path) -> AccountRun:
         if not isinstance(execution, Mapping) or not isinstance(policy, Mapping):
             raise DataIntegrityError("execution and policy must be mappings")
         account_sha256 = hashlib.sha256((root / "account.json").read_bytes()).hexdigest()
+        signal_digest = payload["signal_digest"]
+        if not isinstance(signal_digest, str) or not signal_digest:
+            raise DataIntegrityError("account signal_digest must be a non-empty string")
+        strategy_id = payload["strategy_id"]
+        if not isinstance(strategy_id, str) or not strategy_id:
+            raise DataIntegrityError("account strategy_id must be a non-empty string")
         return AccountRun(
             run_id=root.name,
             account_sha256=account_sha256,
+            strategy_id=strategy_id,
+            signal_digest=signal_digest,
             returns=returns,
             capital=capital,
             execution=dict(execution),
@@ -177,17 +195,19 @@ def compare_runs(
     *,
     split: pd.Timestamp | None = None,
     test_end: pd.Timestamp | None = None,
+    allowed_policy_diff: frozenset[str] = frozenset(),
 ) -> ComparisonResult:
     split_ts = _utc_timestamp(split if split is not None else candidate.design_data_cutoff)
     end_ts = _utc_timestamp(test_end if test_end is not None else candidate.evaluation_end)
     criteria_digest = comparison_criteria_digest(criteria)
-    differing = _differing_fields(baseline, candidate)
+    allowed = tuple(sorted(allowed_policy_diff))
+    differing = _differing_fields(baseline, candidate, allowed_policy_diff)
     if differing:
         invalid_checks = (
             CheckResult("I1_COMPARABLE", "integrity", False, None, "identical inputs", "differs: " + ", ".join(differing)),
             *_not_evaluated(),
         )
-        return _result(ComparisonVerdict.INVALID, criteria_digest, baseline, candidate, split_ts, end_ts, 0, 0, invalid_checks)
+        return _result(ComparisonVerdict.INVALID, criteria_digest, baseline, candidate, split_ts, end_ts, 0, 0, invalid_checks, allowed)
 
     if not baseline.evaluation_start < split_ts < end_ts:
         raise DataIntegrityError("comparison split must lie strictly inside (evaluation_start, test_end)")
@@ -242,7 +262,7 @@ def compare_runs(
         verdict = ComparisonVerdict.INCONCLUSIVE
     else:
         verdict = ComparisonVerdict.PASS
-    return _result(verdict, criteria_digest, baseline, candidate, split_ts, end_ts, reference_days, test_days, tuple(checks))
+    return _result(verdict, criteria_digest, baseline, candidate, split_ts, end_ts, reference_days, test_days, tuple(checks), allowed)
 
 
 def _result(
@@ -255,6 +275,7 @@ def _result(
     reference_days: int,
     test_days: int,
     checks: tuple[CheckResult, ...],
+    allowed_policy_diff: tuple[str, ...],
 ) -> ComparisonResult:
     return ComparisonResult(
         verdict=verdict,
@@ -268,6 +289,7 @@ def _result(
         checks=checks,
         baseline_account_sha256=baseline.account_sha256,
         candidate_account_sha256=candidate.account_sha256,
+        allowed_policy_diff=allowed_policy_diff,
     )
 
 
@@ -276,21 +298,22 @@ def _utc_timestamp(value: object) -> pd.Timestamp:
     return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
 
 
-def _differing_fields(baseline: AccountRun, candidate: AccountRun) -> list[str]:
+def _differing_fields(baseline: AccountRun, candidate: AccountRun, allowed_policy_diff: frozenset[str]) -> list[str]:
     differing = [
         name for name in _COMPARABLE_FIELDS
-        if _comparable_value(baseline, name) != _comparable_value(candidate, name)
+        if _comparable_value(baseline, name, allowed_policy_diff) != _comparable_value(candidate, name, allowed_policy_diff)
     ]
     if not baseline.returns.index.equals(candidate.returns.index):
         differing.append("index")
     return differing
 
 
-def _comparable_value(run: AccountRun, name: str) -> object:
-    value = getattr(run, name)
+def _comparable_value(run: AccountRun, name: str, allowed_policy_diff: frozenset[str]) -> object:
     if name == "execution":
         return {key: item for key, item in run.execution.items() if key not in _EXECUTION_OUTCOME_KEYS}
-    return value
+    if name == "policy":
+        return {key: item for key, item in run.policy.items() if key not in allowed_policy_diff}
+    return getattr(run, name)
 
 
 def _log_growth(returns: np.ndarray) -> np.ndarray:

@@ -25,6 +25,7 @@ START = pd.Timestamp("2024-01-01", tz="UTC")
 N_DAYS = 900
 INDEX = pd.date_range(START, periods=N_DAYS, freq="D", tz="UTC")
 CUTOFF = pd.Timestamp("2026-01-01", tz="UTC")
+SIGNAL_DIGEST = "a" * 64
 CRITERIA = ComparisonCriteria(
     alpha=0.05,
     mdd_margin=0.05,
@@ -54,6 +55,8 @@ def _write(run_dir: Path, returns: np.ndarray, *, index=INDEX, cutoff=CUTOFF,
     )
     payload = {
         "capital": 1000.0,
+        "strategy_id": "flow_mom_top20",
+        "signal_digest": SIGNAL_DIGEST,
         "execution": {"mode": "maker", "maker_fee_bps": maker_fee_bps, "taker_fee_bps": 5.0},
         "policy": {"kind": "growth", "exposure_max": 1.5},
         "evaluation_start": START.isoformat(),
@@ -291,3 +294,71 @@ def test_no_qualifying_year_is_inconclusive(tmp_path) -> None:
     result = compare_runs(baseline, candidate, criteria)
     assert _check(result, "Y1_YEARLY_PAIRED").passed is None
     assert result.verdict == ComparisonVerdict.INCONCLUSIVE
+
+
+def _pair_with_policy(tmp_path: Path, baseline_policy: dict, candidate_policy: dict):
+    base = _returns()
+    _write(tmp_path / "baseline", base)
+    _write(tmp_path / "candidate", base)
+    _set_policy(tmp_path / "baseline", baseline_policy)
+    _set_policy(tmp_path / "candidate", candidate_policy)
+    return load_account_run(tmp_path / "baseline"), load_account_run(tmp_path / "candidate")
+
+
+def _set_policy(run_dir: Path, policy: dict) -> None:
+    path = run_dir / "account.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["policy"] = policy
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_policy_diff_invalid_by_default(tmp_path) -> None:
+    baseline, candidate = _pair_with_policy(
+        tmp_path, {"kind": "growth", "mean_haircut": 0.5}, {"kind": "growth", "mean_haircut": 0.25},
+    )
+    result = compare_runs(baseline, candidate, CRITERIA)
+    assert result.verdict == ComparisonVerdict.INVALID
+    assert _check(result, "I1_COMPARABLE").reason == "differs: policy"
+
+
+def test_declared_policy_diff_comparable(tmp_path) -> None:
+    baseline, candidate = _pair_with_policy(
+        tmp_path, {"kind": "growth", "mean_haircut": 0.5}, {"kind": "growth", "mean_haircut": 0.25},
+    )
+    result = compare_runs(baseline, candidate, CRITERIA, allowed_policy_diff=frozenset({"mean_haircut"}))
+    assert _check(result, "I1_COMPARABLE").passed is True
+    assert result.verdict != ComparisonVerdict.INVALID
+    assert result.allowed_policy_diff == ("mean_haircut",)
+
+
+def test_empty_signal_digest_fails_closed(tmp_path) -> None:
+    base = _returns()
+    _write(tmp_path / "baseline", base)
+    path = tmp_path / "baseline" / "account.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["signal_digest"] = ""
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(DataIntegrityError, match="signal_digest"):
+        load_account_run(tmp_path / "baseline")
+
+
+def test_empty_strategy_id_fails_closed(tmp_path) -> None:
+    base = _returns()
+    _write(tmp_path / "baseline", base)
+    path = tmp_path / "baseline" / "account.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["strategy_id"] = ""
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(DataIntegrityError, match="strategy_id"):
+        load_account_run(tmp_path / "baseline")
+
+
+def test_undeclared_second_policy_diff_still_invalid(tmp_path) -> None:
+    baseline, candidate = _pair_with_policy(
+        tmp_path,
+        {"kind": "growth", "mean_haircut": 0.5, "exposure_max": 1.5},
+        {"kind": "growth", "mean_haircut": 0.25, "exposure_max": 1.0},
+    )
+    result = compare_runs(baseline, candidate, CRITERIA, allowed_policy_diff=frozenset({"mean_haircut"}))
+    assert result.verdict == ComparisonVerdict.INVALID
+    assert _check(result, "I1_COMPARABLE").reason == "differs: policy"

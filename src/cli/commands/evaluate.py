@@ -73,10 +73,26 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     )
     compare.add_argument("--baseline-run", required=True, help="Finished baseline `backtest account` run directory.")
     compare.add_argument("--candidate-run", required=True, help="Finished candidate `backtest account` run directory.")
-    compare.add_argument("--criteria", required=True, help="Comparison criteria JSON path.")
-    compare.add_argument("--split", default=None, help="Optional UTC reference/test split timestamp.")
+    source = compare.add_mutually_exclusive_group(required=True)
+    source.add_argument("--criteria", default=None, help="Comparison criteria JSON path (unregistered).")
+    source.add_argument("--prereg", default=None, help="Registered comparison JSON path from `compare-register`.")
+    compare.add_argument("--split", default=None, help="Optional UTC reference/test split timestamp (not with --prereg).")
     compare.add_argument("--test-end", default=None, help="Optional UTC exclusive test end timestamp.")
+    compare.add_argument("--allow-policy-diff", nargs="*", default=[], help="Policy keys allowed to differ (not with --prereg).")
     compare.set_defaults(handler=run_evaluate_compare_command)
+    register = sub.add_parser(
+        "compare-register",
+        help="Preregister a baseline vs candidate comparison before the candidate observes its test window.",
+        description="Freeze criteria, signal digests and declared policy differences; freshness is proven by the holdout journal.",
+    )
+    register.add_argument("--name", required=True, help="Comparison name ([a-z0-9_-]+).")
+    register.add_argument("--strategy", default="flow_mom_top20", help="Holdout journal family key.")
+    register.add_argument("--criteria", required=True, help="Comparison criteria JSON path.")
+    register.add_argument("--baseline-digest", required=True, help="Baseline signal digest (hex64).")
+    register.add_argument("--candidate-digest", required=True, help="Candidate signal digest (hex64).")
+    register.add_argument("--split", required=True, help="UTC reference/test split timestamp.")
+    register.add_argument("--allow-policy-diff", nargs="*", default=[], help="Policy keys allowed to differ.")
+    register.set_defaults(handler=run_evaluate_compare_register_command)
 
 
 def _family_of(strategy_id: str) -> str:
@@ -548,13 +564,27 @@ def run_evaluate_strategy_command(args: argparse.Namespace) -> None:
 def run_evaluate_compare_command(args: argparse.Namespace) -> None:
     """Print the paired comparison, persist its envelope, and map the verdict to an exit code."""
     from src.evaluation.compare import compare_runs, load_account_run, load_comparison_criteria
+    from src.evaluation.comparison_prereg import compare_with_prereg
 
-    criteria = load_comparison_criteria(Path(args.criteria))
+    prereg_arg = getattr(args, "prereg", None)
+    allow_policy_diff = list(getattr(args, "allow_policy_diff", None) or [])
+    if prereg_arg is not None and (args.split is not None or allow_policy_diff):
+        raise SystemExit("compare refused: --prereg excludes --split and --allow-policy-diff")
     baseline = load_account_run(Path(args.baseline_run))
     candidate = load_account_run(Path(args.candidate_run))
-    split = pd.Timestamp(args.split) if args.split else None
     test_end = pd.Timestamp(args.test_end) if args.test_end else None
-    result = compare_runs(baseline, candidate, criteria, split=split, test_end=test_end)
+    try:
+        if prereg_arg is not None:
+            _prereg, result = compare_with_prereg(Path(prereg_arg), baseline, candidate, test_end=test_end)
+        else:
+            criteria = load_comparison_criteria(Path(args.criteria))
+            split = pd.Timestamp(args.split) if args.split else None
+            result = compare_runs(
+                baseline, candidate, criteria, split=split, test_end=test_end,
+                allowed_policy_diff=frozenset(allow_policy_diff),
+            )
+    except DataIntegrityError as exc:
+        raise SystemExit(f"compare refused: {exc}") from exc
     for check in result.checks:
         print(f"{check.group:10s} {check.code:24s} value={check.value} threshold={check.threshold} " f"passed={check.passed} :: {check.reason}")  # noqa: T201
     print(f"verdict={result.verdict} digest={result.digest}")  # noqa: T201
@@ -576,6 +606,8 @@ def run_evaluate_compare_command(args: argparse.Namespace) -> None:
                 "test_days": result.test_days,
                 "baseline_account_sha256": result.baseline_account_sha256,
                 "candidate_account_sha256": result.candidate_account_sha256,
+                "prereg_digest": result.prereg_digest,
+                "allowed_policy_diff": list(result.allowed_policy_diff),
                 "checks": [
                     {"code": c.code, "group": c.group, "passed": c.passed, "value": c.value,
                      "threshold": c.threshold, "reason": c.reason}
@@ -590,6 +622,32 @@ def run_evaluate_compare_command(args: argparse.Namespace) -> None:
     logger.info("[EVAL] compare baseline=%s candidate=%s verdict=%s digest=%s path=%s",
                 result.baseline, result.candidate, result.verdict, result.digest, out_path)
     raise SystemExit(_EXIT_BY_COMPARISON[str(result.verdict)])
+
+
+def run_evaluate_compare_register_command(args: argparse.Namespace) -> None:
+    """Freeze a comparison preregistration in the active private store and print its path and digest."""
+    from src.evaluation.compare import load_comparison_criteria
+    from src.evaluation.comparison_prereg import ComparisonPrereg, register_comparison
+    from src.strategy.store import refuse_example_store
+
+    try:
+        refuse_example_store("comparison registration")
+        split = pd.Timestamp(args.split)
+        prereg = ComparisonPrereg(
+            name=args.name,
+            strategy_id=args.strategy,
+            criteria=load_comparison_criteria(Path(args.criteria)),
+            baseline_signal_digest=args.baseline_digest,
+            candidate_signal_digest=args.candidate_digest,
+            allowed_policy_diff=tuple(sorted(set(args.allow_policy_diff))),
+            split=split if split.tzinfo is not None else split.tz_localize("UTC"),
+            registered_at=pd.Timestamp.now(tz="UTC"),
+        )
+        path = register_comparison(prereg)
+    except DataIntegrityError as exc:
+        raise SystemExit(f"compare-register refused: {exc}") from exc
+    print(f"path={path} digest={prereg.digest}")  # noqa: T201
+    logger.info("[EVAL] compare-register name=%s digest=%s path=%s", prereg.name, prereg.digest, path)
 
 
 def _sha256_file(path: Path) -> str:
