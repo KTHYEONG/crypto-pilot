@@ -456,6 +456,12 @@ def run_account_replay(request: AccountReplayRequest) -> AccountReplayReport:
     strategy, parts, ml_tilt_digest, overlay_digest = _build_account_candidate(request)
     if request.expected_ml_tilt_digest is not None and ml_tilt_digest != request.expected_ml_tilt_digest:
         raise AccountReplayError("ml tilt models changed between the holdout journal and the account replay")
+    from src.engine.strategy_backtest import definition_signal_digest  # noqa: PLC0415
+
+    # Same store read window as the ML digest above, before the long ledger replay.
+    definition_digest = definition_signal_digest(
+        strategy, ml_tilt=request.ml_tilt_model_dir is not None, risk_overlay_digest=overlay_digest,
+    )
     from src.strategy.sizing import account_growth_policy
 
     growth_base = account_growth_policy(impact_y=request.impact_y)
@@ -471,7 +477,7 @@ def run_account_replay(request: AccountReplayRequest) -> AccountReplayReport:
     return _persist_account_run(
         request, strategy, policy, unit, result, reconciliation,
         stress=stress, rules_captured_at=rules.captured_at.isoformat(), venue_path=str(venue_path),
-        ml_tilt_digest=ml_tilt_digest, risk_overlay_digest=overlay_digest,
+        ml_tilt_digest=ml_tilt_digest, risk_overlay_digest=overlay_digest, definition_digest=definition_digest,
     )
 
 

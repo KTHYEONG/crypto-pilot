@@ -43,6 +43,11 @@ def _install_strategy_account_fakes(
     from src.market_data.binance.venue_rules import VenueRuleSnapshot
 
     seen: dict = {}
+    if ml_tilt_digest is not None:
+        from src.strategy.store import EXAMPLE_STORE_ROOT, ml_tilt_values
+
+        example_values = ml_tilt_values(EXAMPLE_STORE_ROOT)
+        monkeypatch.setattr(run_mod, "ml_tilt_values", lambda *a, **k: example_values)
     dates = pd.date_range("2025-01-01", periods=3, freq="D", tz="UTC")
     weights = pd.DataFrame({"AAA": [0.05, -0.05, 0.02]}, index=dates, dtype="float64")
     candidate = StrategyTargets(

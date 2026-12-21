@@ -521,3 +521,18 @@ def test_account_cli_holdout_look_uses_overlay_digest(tmp_path: Path, monkeypatc
     backtest_mod.run_account_replay_command(_parse(["backtest", "account", *window, "--start", "2026-08-01", "--end", "2026-09-01"]))
     rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
     assert rows[-1]["signal_digest"] == base
+
+
+def test_account_journal_definition_equals_run_definition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holdout look and the account run record the same definition digest for one replay."""
+    journaled: list = []
+    monkeypatch.setattr(backtest_mod, "record_post_design_look", lambda *a, **k: journaled.append(k.get("definition_digest")))
+    _install_account(monkeypatch, tmp_path)
+    index = tmp_path / "index.jsonl"
+    index.write_text(json.dumps({"kind": "mhs", "strategy_id": "x", "base_cagr": 0.1}) + "\n", encoding="utf-8")
+    unit_cagr = (105000.0 / 100000.0) ** (365.0 / 3.0) - 1.0
+    _write_same_book_reference(tmp_path, index, run_dir="runs/old", base_cagr=unit_cagr, base_mdd=0.05)
+    backtest_mod.run_account_replay_command(_parse(_account_argv()))
+    (run_dir,) = _run_dirs(tmp_path)
+    payload = json.loads((run_dir / "account.json").read_text(encoding="utf-8"))
+    assert journaled == [payload["definition_digest"]]

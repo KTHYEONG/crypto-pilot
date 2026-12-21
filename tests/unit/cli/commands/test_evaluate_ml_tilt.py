@@ -8,9 +8,18 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 
+from src.evaluation.holdout import record_holdout_look
+from src.strategy.release import releases_dir
+from src.strategy.risk_overlays import signal_digest_with_overlay
+
 from src.cli.commands.evaluate import run_ml_tilt_accept_command
+from src.core.params import ACCOUNT_MEAN_HAIRCUT
+from src.evaluation.compare import ComparisonCriteria
+from src.evaluation.comparison_prereg import ComparisonPrereg, register_comparison
 from src.strategy.release import ML_TILT_PREREG_VERDICT_RELPATH, load_release, record_acceptance
 from src.strategy.store import EXAMPLE_STORE_ROOT, strategy_values
 
@@ -20,6 +29,14 @@ DEFINITION = "d" * 64
 ACCOUNT_DIGEST = "f" * 64
 EVAL_START = "2025-01-01T00:00:00+00:00"
 EVAL_END = "2026-10-01T00:00:00+00:00"
+
+
+def _growth_policy(haircut: object) -> dict[str, object]:
+    from dataclasses import asdict
+
+    from src.strategy.sizing import account_growth_policy
+
+    return {**asdict(account_growth_policy()), "mean_haircut": haircut}
 
 
 def _write_bootstrap(path: Path, **metadata: str) -> None:
@@ -64,11 +81,13 @@ def evidence(tmp_path, monkeypatch):
         "strategy_id": "flow_mom_top20",
         "capital": 300.0,
         "execution": {"mode": "maker"},
-        "policy": {"kind": "growth"},
+        "policy": _growth_policy(ACCOUNT_MEAN_HAIRCUT),
         "liquidated_at": None,
         "stress_execution": {"liquidated_at": None},
         "initial_margin_breaches": 0,
         "ml_tilt_digest": ACCOUNT_DIGEST,
+        "signal_digest": ACCOUNT_DIGEST,
+        "definition_digest": DEFINITION,
         "evaluation_start": EVAL_START,
         "evaluation_end": EVAL_END,
     }
@@ -155,6 +174,130 @@ def test_accept_refuses_bad_evidence(evidence, mutate, bootstrap_name, verdict_p
     assert load_release("flow_mom_top20", root=evidence["store"]).ml_tilt_acceptance is None
 
 
+OVERLAY = "9" * 64
+C2_BASE_SIGNAL = "1" * 64
+C2_CAND_SIGNAL = signal_digest_with_overlay(ACCOUNT_DIGEST, OVERLAY)
+C2_BASE_DEFINITION = C2_BASE_SIGNAL
+C2_CAND_DEFINITION = signal_digest_with_overlay(DEFINITION, OVERLAY)
+C2_CRITERIA = ComparisonCriteria(
+    alpha=0.05, mdd_margin=0.05, min_reference_days=30, min_test_days=30, min_year_days=30, max_losing_years=0,
+)
+C2_SPLIT = pd.Timestamp("2026-07-01", tz="UTC")
+C2_INDEX = pd.date_range(EVAL_START, periods=638, freq="D", tz="UTC")
+
+
+def _write_run(run_dir: Path, *, signal: str, definition: str, haircut: float, overlay: str | None, seed: int = 0,
+               worse: bool = False) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    returns = 0.001 + 0.01 * rng.standard_normal(len(C2_INDEX))
+    if worse:
+        returns[-169:] -= 0.001
+    equity = 300.0 * np.cumprod(1.0 + returns)
+    pd.DataFrame({"equity": equity, "exposure": np.ones(len(C2_INDEX))}, index=C2_INDEX).to_parquet(
+        run_dir / "account_daily.parquet")
+    payload = {
+        "capital": 300.0,
+        "strategy_id": "flow_mom_top20",
+        "signal_digest": signal,
+        "definition_digest": definition,
+        "risk_overlay_digest": overlay,
+        "execution": {"mode": "maker", "maker_fee_bps": 2.0, "taker_fee_bps": 5.0},
+        "policy": _growth_policy(haircut),
+        "evaluation_start": EVAL_START,
+        "evaluation_end": EVAL_END,
+        "design_data_cutoff": C2_SPLIT.isoformat(),
+        "liquidated_at": None,
+        "initial_margin_breaches": 0,
+        "stress_execution": {"liquidated_at": None},
+        "ml_tilt_digest": ACCOUNT_DIGEST,
+    }
+    (run_dir / "account.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def _register_c2(evidence, *, allowed=("mean_haircut",), candidate=C2_CAND_DEFINITION, candidate_haircut=0.25,
+                 look: bool = True,
+                 prefix: tuple[tuple[str, str], ...] = (("2026-10-01T00:00:00+00:00", MODEL_SHA),)) -> Path:
+    prereg = ComparisonPrereg(
+        name="c2_book",
+        strategy_id="flow_mom_top20",
+        criteria=C2_CRITERIA,
+        baseline_definition_digest=C2_BASE_DEFINITION,
+        candidate_definition_digest=candidate,
+        allowed_policy_diff=tuple(allowed),
+        baseline_policy=dict.fromkeys(allowed, ACCOUNT_MEAN_HAIRCUT),
+        candidate_policy=dict.fromkeys(allowed, candidate_haircut),
+        candidate_model_prefix=prefix,
+        split=C2_SPLIT,
+        test_end=pd.Timestamp(EVAL_END),
+        registered_at=pd.Timestamp.now(tz="UTC"),
+    )
+    path = register_comparison(prereg)
+    if look:
+        record_holdout_look(
+            "flow_mom_top20", "s" * 64, (C2_SPLIT, pd.Timestamp(EVAL_END)),
+            path=releases_dir() / "flow_mom.holdout.jsonl", signal_digest=C2_CAND_SIGNAL, purpose="account",
+            definition_digest=candidate,
+        )
+    return path
+
+
+def _c2_candidate(evidence, *, worse: bool = False) -> None:
+    _write_run(evidence["run"], signal=C2_CAND_SIGNAL, definition=C2_CAND_DEFINITION, haircut=0.25, overlay=OVERLAY,
+               seed=0, worse=worse)
+    _write_bootstrap(evidence["bootstrap"], risk_overlay_digest=OVERLAY)
+
+
+@pytest.fixture
+def c2_baseline(evidence, tmp_path) -> Path:
+    run = tmp_path / "base-c1"
+    _write_run(run, signal=C2_BASE_SIGNAL, definition=C2_BASE_DEFINITION, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None, seed=0)
+    return run
+
+
+def test_c2_accept_without_comparison_refused(evidence) -> None:
+    _c2_candidate(evidence)
+    with pytest.raises(SystemExit, match="beyond-C1"):
+        run_ml_tilt_accept_command(_args(evidence, write=True))
+
+
+def test_c2_accept_with_fresh_prereg_pass(evidence, c2_baseline, capsys) -> None:
+    _c2_candidate(evidence)
+    prereg_path = _register_c2(evidence)
+    run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline),
+                                     comparison_prereg=str(prereg_path), write=True))
+    acceptance = load_release("flow_mom_top20", root=evidence["store"]).ml_tilt_acceptance
+    assert acceptance is not None
+    assert acceptance.risk_overlay_digest == OVERLAY
+    assert acceptance.mean_haircut == 0.25
+    assert acceptance.comparison_digest is not None
+    assert acceptance.comparison_prereg_sha256 == hashlib.sha256(prereg_path.read_bytes()).hexdigest()
+
+
+def test_c2_accept_with_failing_comparison_refused(evidence, c2_baseline) -> None:
+    _c2_candidate(evidence, worse=True)
+    prereg_path = _register_c2(evidence)
+    with pytest.raises(SystemExit, match="preregistered comparison verdict is fail"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline),
+                                         comparison_prereg=str(prereg_path), write=True))
+    assert load_release("flow_mom_top20", root=evidence["store"]).ml_tilt_acceptance is None
+
+
+def test_comparison_args_must_come_together(evidence, c2_baseline) -> None:
+    with pytest.raises(SystemExit, match="given together"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline)))
+
+
+def test_c1_accept_with_fresh_prereg_records_comparison_evidence(evidence, c2_baseline) -> None:
+    _write_run(evidence["run"], signal=ACCOUNT_DIGEST, definition=DEFINITION, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None)
+    prereg_path = _register_c2(evidence, candidate=DEFINITION, candidate_haircut=ACCOUNT_MEAN_HAIRCUT)
+    run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline),
+                                     comparison_prereg=str(prereg_path), write=True))
+    acceptance = load_release("flow_mom_top20", root=evidence["store"]).ml_tilt_acceptance
+    assert acceptance.risk_overlay_digest is None
+    assert acceptance.comparison_digest is not None
+
+
 def test_accept_refuses_example_store(evidence, monkeypatch) -> None:
     monkeypatch.setenv("CRYPTO_STRATEGY_STORE", str(EXAMPLE_STORE_ROOT))
     strategy_values.cache_clear()
@@ -213,3 +356,114 @@ def test_accept_refuses_bootstrap_without_parquet_metadata(evidence) -> None:
     evidence["bootstrap"].write_bytes(b"not a parquet file")
     with pytest.raises(SystemExit, match="bootstrap provenance"):
         run_ml_tilt_accept_command(_args(evidence))
+
+
+def test_accept_refuses_unbound_signal_digest(evidence) -> None:
+    _write_account(evidence, lambda a: a.update(signal_digest="e" * 64))
+    with pytest.raises(SystemExit, match="does not bind"):
+        run_ml_tilt_accept_command(_args(evidence))
+
+
+def test_accept_refuses_non_numeric_haircut(evidence) -> None:
+    _write_account(evidence, lambda a: a.update(policy=_growth_policy("0.5")))
+    with pytest.raises(SystemExit, match="mean_haircut must be a finite number"):
+        run_ml_tilt_accept_command(_args(evidence))
+
+
+def test_accept_refuses_bootstrap_without_overlay_provenance(evidence, c2_baseline) -> None:
+    _c2_candidate(evidence)
+    _write_bootstrap(evidence["bootstrap"])
+    prereg_path = _register_c2(evidence)
+    with pytest.raises(SystemExit, match="bootstrap provenance"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_prereg_split_inside_design_data(evidence, c2_baseline) -> None:
+    _c2_candidate(evidence)
+    for run in (evidence["run"], c2_baseline):
+        payload = json.loads((run / "account.json").read_text(encoding="utf-8"))
+        payload["design_data_cutoff"] = (C2_SPLIT + pd.Timedelta(days=30)).isoformat()
+        (run / "account.json").write_text(json.dumps(payload), encoding="utf-8")
+    prereg_path = _register_c2(evidence)
+    with pytest.raises(SystemExit, match="design cutoff"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_account_changed_mid_acceptance(evidence, c2_baseline, monkeypatch) -> None:
+    import dataclasses
+
+    import src.evaluation.compare as compare_mod
+
+    _c2_candidate(evidence)
+    prereg_path = _register_c2(evidence)
+    real = compare_mod.load_account_run
+
+    def _swapped(path):
+        run = real(path)
+        return dataclasses.replace(run, account_sha256="0" * 64) if Path(path) == evidence["run"] else run
+
+    monkeypatch.setattr(compare_mod, "load_account_run", _swapped)
+    with pytest.raises(SystemExit, match="changed during acceptance"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_prereg_without_post_registration_look(evidence, c2_baseline) -> None:
+    _c2_candidate(evidence)
+    prereg_path = _register_c2(evidence, look=False)
+    with pytest.raises(SystemExit, match="no journaled candidate look"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_prereg_not_pinning_haircut(evidence, c2_baseline) -> None:
+    _write_run(evidence["run"], signal=ACCOUNT_DIGEST, definition=DEFINITION, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None)
+    prereg_path = _register_c2(evidence, allowed=(), candidate=DEFINITION)
+    with pytest.raises(SystemExit, match="must pin mean_haircut"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_bootstrap_swapped_mid_acceptance(evidence, monkeypatch) -> None:
+    import src.cli.commands.evaluate as evaluate_mod
+
+    real = evaluate_mod._sha256_file
+    calls: list[Path] = []
+
+    def _drifting(path: Path) -> str:
+        calls.append(Path(path))
+        digest = real(path)
+        return "0" * 64 if Path(path) == evidence["bootstrap"] and calls.count(Path(path)) > 1 else digest
+
+    monkeypatch.setattr(evaluate_mod, "_sha256_file", _drifting)
+    with pytest.raises(SystemExit, match="bootstrap changed during acceptance"):
+        run_ml_tilt_accept_command(_args(evidence))
+
+
+def test_accept_refuses_policy_drift_beyond_haircut(evidence) -> None:
+    _write_account(evidence, lambda a: a.update(policy={**_growth_policy(ACCOUNT_MEAN_HAIRCUT), "impact_y": 0.0}))
+    with pytest.raises(SystemExit, match="differs from the live growth policy"):
+        run_ml_tilt_accept_command(_args(evidence))
+
+
+def test_accept_refuses_window_seen_by_another_signal_first(evidence, c2_baseline) -> None:
+    _c2_candidate(evidence)
+    record_holdout_look(
+        "flow_mom_top20", "s" * 64, (C2_SPLIT, pd.Timestamp(EVAL_END)),
+        path=releases_dir() / "flow_mom.holdout.jsonl", signal_digest=C2_BASE_SIGNAL, purpose="account",
+        definition_digest=C2_BASE_DEFINITION,
+    )
+    prereg_path = _register_c2(evidence)
+    with pytest.raises(SystemExit, match="another signal observed the test window"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_definition_mismatch(evidence) -> None:
+    _write_account(evidence, lambda a: a.update(definition_digest="e" * 64))
+    with pytest.raises(SystemExit, match="definition digest does not match"):
+        run_ml_tilt_accept_command(_args(evidence))
+
+
+@pytest.mark.parametrize("prefix", [(), (("2026-10-01T00:00:00+00:00", "e" * 64),)])
+def test_accept_refuses_models_not_keeping_registered_prefix(evidence, c2_baseline, prefix) -> None:
+    _c2_candidate(evidence)
+    prereg_path = _register_c2(evidence, prefix=prefix)
+    with pytest.raises(SystemExit, match="models pinned at registration"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))

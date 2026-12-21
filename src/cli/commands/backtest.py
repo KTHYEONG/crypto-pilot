@@ -64,6 +64,16 @@ def _holdout_look_digest(strategy: StrategySpec, ml_digest: str | None, clip: Vo
     return signal_digest_with_overlay(base, vol_aware_clip_digest(clip))
 
 
+def _definition_digest(strategy: StrategySpec, *, ml_tilt: bool, clip: VolAwareClipConfig | None) -> str:
+    """Model-free identity journaled with each holdout look and written to the account run."""
+    from src.engine.strategy_backtest import definition_signal_digest
+    from src.strategy.risk_overlays import vol_aware_clip_digest
+
+    return definition_signal_digest(
+        strategy, ml_tilt=ml_tilt, risk_overlay_digest=None if clip is None else vol_aware_clip_digest(clip),
+    )
+
+
 def _resolve_budget(args: argparse.Namespace) -> MhsMemoryBudget:
     defaults = MhsMemoryBudget()
     total = args.total_tree_pss_bytes if args.total_tree_pss_bytes is not None else defaults.total_tree_pss_bytes
@@ -419,6 +429,7 @@ def _record_trial_for_window(
 def _holdout_gate(
     strategy_id: str, start: pd.Timestamp, end: pd.Timestamp, *,
     strategy: StrategySpec | None = None, signal_digest_override: str | None = None,
+    definition_digest: str | None = None,
 ) -> None:
     """Journal any post-design part of the window as observed by this strategy's signal."""
     if strategy is None:
@@ -426,7 +437,7 @@ def _holdout_gate(
         strategy = _strategy_policy(strategy_values().control_breadth if control else 20)
     record_post_design_look(
         strategy_id, _trial_family(strategy_id), strategy, start, end, purpose="strategy_backtest",
-        signal_digest_override=signal_digest_override,
+        signal_digest_override=signal_digest_override, definition_digest=definition_digest,
     )
 
 
@@ -580,6 +591,7 @@ def run_strategy_backtest_command(args: argparse.Namespace) -> None:
     _holdout_gate(
         strategy.strategy_id, start, end, strategy=strategy,
         signal_digest_override=_holdout_look_digest(strategy, ml_digest, _vol_aware_clip_config(args)),
+        definition_digest=_definition_digest(strategy, ml_tilt=ml_dir is not None, clip=_vol_aware_clip_config(args)),
     )
     execution = getattr(args, "execution", "taker")
     if execution not in ("taker", "maker"):
@@ -813,6 +825,9 @@ def run_account_replay_command(args: argparse.Namespace) -> None:
     record_post_design_look(
         "flow_mom_top20", "flow_mom", FLOW_MOM_TOP20, start, end, purpose="account_replay",
         signal_digest_override=_holdout_look_digest(FLOW_MOM_TOP20, ml_digest, _vol_aware_clip_config(args)),
+        definition_digest=_definition_digest(
+            FLOW_MOM_TOP20_ACCOUNT_UNIT, ml_tilt=ml_dir is not None, clip=_vol_aware_clip_config(args),
+        ),
     )
     from src.application.strategy_account import AccountReplayError, AccountReplayRequest, run_account_replay
 

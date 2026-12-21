@@ -240,3 +240,23 @@ def test_foreign_looks_flag_windows_another_signal_observed(tmp_path) -> None:
     tainted = foreign_holdout_looks("flow_mom_top20", "new", _window("2026-08-01", "2026-12-01"), root=tmp_path)
     assert [row["signal_digest"] for row in tainted] == ["old"]
     assert len(foreign_holdout_looks("flow_mom_top40_control", "ctrl", _window("2026-07-01", "2026-08-01"), root=tmp_path)) == 2
+
+
+def test_definition_digest_recorded_and_optional(tmp_path) -> None:
+    from src.evaluation.holdout import _validate_holdout_row, record_holdout_look
+
+    journal = tmp_path / "flow_mom.holdout.jsonl"
+    window = (pd.Timestamp("2026-07-01", tz="UTC"), pd.Timestamp("2026-08-01", tz="UTC"))
+    assert record_holdout_look("flow_mom_top20", "s" * 64, window, path=journal, signal_digest="a" * 64,
+                               definition_digest="d" * 64)
+    assert record_holdout_look("flow_mom_top20", "s" * 64, window, path=journal, signal_digest="b" * 64)
+    with_definition, legacy = (json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines())
+    assert with_definition["definition_digest"] == "d" * 64
+    assert "definition_digest" not in legacy
+    _validate_holdout_row(legacy)
+    _validate_holdout_row(with_definition)
+    with pytest.raises(DataIntegrityError):
+        record_holdout_look("flow_mom_top20", "s" * 64, window, path=journal, signal_digest="c" * 64,
+                            definition_digest="")
+    with pytest.raises(DataIntegrityError, match="corrupt"):
+        _validate_holdout_row({**legacy, "definition_digest": ""})

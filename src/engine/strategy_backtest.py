@@ -54,7 +54,12 @@ from src.strategy.ml_tilt import (
 )
 from src.strategy.ml_tilt_snapshot import snapshot_member_rank_features
 from src.strategy.release import strategy_signal_digest
-from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip, vol_aware_clip_digest
+from src.strategy.risk_overlays import (
+    VolAwareClipConfig,
+    signal_digest_with_overlay,
+    vol_aware_clip,
+    vol_aware_clip_digest,
+)
 from src.strategy.store import MlTiltValues, ml_tilt_values
 from src.strategy.targets import (
     MemberSnapshotCache,
@@ -529,7 +534,8 @@ def _load_strategy_source(
         np.tile(completed[:, None], (1, len(census))),
         index=grid_1h, columns=list(census),
     ).apply(lambda col: pd.to_datetime(col).dt.tz_localize("UTC"))
-    funding_by_symbol, funding_failures = _load_funding_series(list(census))
+    funding_dir = Path(root).resolve().parent / "funding" if request.data_root is not None else None
+    funding_by_symbol, funding_failures = _load_funding_series(list(census), funding_dir=funding_dir)
     hourly_panels = {key: panel[key] for key in ("close", "quote_vol", "taker_buy_quote")}
     return daily_close, daily_quote_volume, hourly_panels, hourly_available_at, census, funding_by_symbol, funding_failures, root
 
@@ -580,6 +586,17 @@ def ml_tilt_model_digest(strategy: StrategySpec, model_dir: Path) -> str:
     """Digest of the ML variant that ``model_dir`` would score for ``strategy``; fails closed on bad models."""
     values = _required_ml_tilt_values()
     return _ml_tilt_digest(strategy, load_model_set(model_dir, values=values), values)
+
+
+def definition_signal_digest(strategy: StrategySpec, *, ml_tilt: bool, risk_overlay_digest: str | None) -> str:
+    """Model-free identity of what a strategy run trades: book definition, ML definition when tilted, and overlay.
+
+    Stable across boundary retrains, so a preregistration keyed on it survives the 91-day model cycle.
+    Raises:
+        DataIntegrityError: ``ml_tilt`` is set and the strategy store has no ``[ml_tilt]`` section.
+    """
+    base = _ml_tilt_digest(strategy, (), _required_ml_tilt_values()) if ml_tilt else strategy_signal_digest(strategy)
+    return signal_digest_with_overlay(base, risk_overlay_digest)
 
 
 def build_ml_tilt_features(

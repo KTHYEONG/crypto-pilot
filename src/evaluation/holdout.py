@@ -86,6 +86,8 @@ def _validate_holdout_row(row: dict[str, object]) -> None:
         raise DataIntegrityError("holdout journal corrupt") from exc
     if end <= start:
         raise DataIntegrityError("holdout journal corrupt")
+    if "definition_digest" in row and (not isinstance(row["definition_digest"], str) or not row["definition_digest"]):
+        raise DataIntegrityError("holdout journal corrupt")
 
 
 def holdout_look_recorded(
@@ -126,6 +128,7 @@ def record_holdout_look(
     path: Path,
     signal_digest: str,
     purpose: str = "evaluation",
+    definition_digest: str | None = None,
 ) -> bool:
     """Journal one look; False when the identical (family, window, signal_digest) look is already recorded."""
     if not isinstance(strategy_id, str) or not strategy_id:
@@ -136,6 +139,8 @@ def record_holdout_look(
         raise DataIntegrityError("signal_digest must be a non-empty string")
     if not isinstance(purpose, str) or not purpose:
         raise DataIntegrityError("purpose must be a non-empty string")
+    if definition_digest is not None and (not isinstance(definition_digest, str) or not definition_digest):
+        raise DataIntegrityError("definition_digest must be a non-empty string when given")
     start, end = _window_bounds(window)
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +153,8 @@ def record_holdout_look(
         "purpose": purpose,
         "recorded_at": pd.Timestamp.now(tz="UTC").isoformat(),
     }
+    if definition_digest is not None:
+        payload["definition_digest"] = definition_digest
     with target.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         rows = _read_rows(target)

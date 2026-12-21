@@ -835,9 +835,16 @@ def _unit_bootstrap_sha256(settings: LiveSettings) -> str | None:
     return hashlib.sha256(raw).hexdigest()
 
 
+def live_risk_overlay_digest(settings: LiveSettings) -> str | None:
+    from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip_digest  # noqa: PLC0415
+
+    if settings.vol_aware_clip_ref is None:
+        return None
+    return vol_aware_clip_digest(VolAwareClipConfig(sigma_ref_annual=settings.vol_aware_clip_ref))
+
+
 def _current_run_manifest(settings: LiveSettings, now: pd.Timestamp) -> dict[str, Any]:
     from src.live.strategy_book import live_ml_tilt_manifest  # noqa: PLC0415
-    from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip_digest  # noqa: PLC0415
     from src.strategy.store import strategy_values  # noqa: PLC0415
     from src.strategy.targets import FLOW_MOM_TOP20  # noqa: PLC0415
 
@@ -845,10 +852,7 @@ def _current_run_manifest(settings: LiveSettings, now: pd.Timestamp) -> dict[str
         {"ml_tilt_digest": None} if settings.ml_tilt_model_dir is None
         else live_ml_tilt_manifest(Path(settings.ml_tilt_model_dir))
     )
-    overlay_digest = (
-        None if settings.vol_aware_clip_ref is None
-        else vol_aware_clip_digest(VolAwareClipConfig(sigma_ref_annual=settings.vol_aware_clip_ref))
-    )
+    overlay_digest = live_risk_overlay_digest(settings)
     return {
         "run_id": settings.record_run_id,
         "strategy_id": FLOW_MOM_TOP20.strategy_id,

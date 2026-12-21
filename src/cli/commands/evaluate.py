@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,15 @@ import pandas as pd
 
 from src.common.errors import DataIntegrityError
 from src.common.paths import BACKTESTS_DIR
+from src.evaluation.account_runs import (
+    account_survival_flags as _survival_flags,
+)
+from src.evaluation.account_runs import (
+    deployed_returns_from_equity as _deployed_from_equity,
+)
+from src.evaluation.account_runs import (
+    utc_series as _utc_series,
+)
 from src.strategy.features import FEATURE_REGISTRY
 from src.strategy.targets import (
     FLOW_MOM_TOP20,
@@ -26,6 +36,7 @@ from src.strategy.targets import (
 logger = logging.getLogger("EvaluateCli")
 
 _EXIT_BY_VERDICT = {"accept": 0, "inconclusive": 2, "reject": 3, "invalid": 4}
+_EXIT_BY_COMPARISON = {"pass": 0, "inconclusive": 2, "fail": 3, "invalid": 4}
 
 
 def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
@@ -54,27 +65,74 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     accept.add_argument("--models", required=True, help="ML tilt model directory the account run replayed.")
     accept.add_argument("--bootstrap", required=True, help="Plain (non-sealed) unit bootstrap parquet path.")
     accept.add_argument("--execution-policy", required=True, help="Daemon execution policy, compared verbatim by the release gate.")
+    accept.add_argument("--baseline-run", default=None, help="Finished baseline `backtest account` run (required with --comparison-prereg).")
+    accept.add_argument("--comparison-prereg", default=None, help="Registered comparison JSON from `compare-register` (must PASS).")
     accept.add_argument("--write", action="store_true", default=False, help="Write the block into the active store working tree.")
     accept.set_defaults(handler=run_ml_tilt_accept_command)
+    compare = sub.add_parser(
+        "compare",
+        help="Paired baseline vs candidate verdict on two finished `backtest account` runs (same engine, cost and sizing).",
+        description="Paired baseline vs candidate verdict on two finished `backtest account` runs (same engine, cost and sizing).",
+    )
+    compare.add_argument("--baseline-run", required=True, help="Finished baseline `backtest account` run directory.")
+    compare.add_argument("--candidate-run", required=True, help="Finished candidate `backtest account` run directory.")
+    source = compare.add_mutually_exclusive_group(required=True)
+    source.add_argument("--criteria", default=None, help="Comparison criteria JSON path (unregistered).")
+    source.add_argument("--prereg", default=None, help="Registered comparison JSON path from `compare-register`.")
+    compare.add_argument("--split", default=None, help="Optional UTC reference/test split timestamp (not with --prereg).")
+    compare.add_argument("--test-end", default=None, help="Optional UTC exclusive test end timestamp.")
+    compare.add_argument("--allow-policy-diff", nargs="*", default=[], help="Policy keys allowed to differ (not with --prereg).")
+    compare.set_defaults(handler=run_evaluate_compare_command)
+    register = sub.add_parser(
+        "compare-register",
+        help="Preregister a baseline vs candidate comparison before the candidate observes its test window.",
+        description="Freeze criteria, definition digests and declared policy differences; freshness is proven by the holdout journal.",
+    )
+    register.add_argument("--name", required=True, help="Comparison name ([a-z0-9_-]+).")
+    register.add_argument("--strategy", default="flow_mom_top20", help="Holdout journal family key.")
+    register.add_argument("--criteria", required=True, help="Comparison criteria JSON path.")
+    register.add_argument("--baseline-digest", required=True, help="Baseline definition digest (hex64, see definition-digest).")
+    register.add_argument("--candidate-digest", required=True, help="Candidate definition digest (hex64, see definition-digest).")
+    register.add_argument(
+        "--candidate-ml-tilt-models", type=Path, default=None,
+        help="Candidate ML model dir: its current models become a prefix every accepted model set must keep.",
+    )
+    register.add_argument("--split", required=True, help="UTC reference/test split timestamp.")
+    register.add_argument("--test-end", required=True, help="UTC exclusive end of the preregistered test window.")
+    register.add_argument("--allow-policy-diff", nargs="*", default=[],
+                          help="Candidate policy values allowed to differ from the baseline, as key=<json value>.")
+    register.add_argument("--baseline-policy", nargs="*", default=[],
+                          help="Baseline values for the same keys, as key=<json value>.")
+    register.set_defaults(handler=run_evaluate_compare_register_command)
+    definition = sub.add_parser(
+        "definition-digest",
+        help="Print the model-free definition digest of the Top-20 account book.",
+        description="Identity fixed by a preregistration: stable across boundary retrains, bound to the risk overlay.",
+    )
+    definition.add_argument("--ml-tilt", action="store_true", default=False, help="Bind the ML tilt definition.")
+    definition.add_argument("--vol-aware-clip-ref", type=float, default=None, help="Annual sigma reference of the vol-aware clip overlay.")
+    definition.set_defaults(handler=run_definition_digest_command)
+
+
+def run_definition_digest_command(args: argparse.Namespace) -> None:
+    """Print the definition digest of the account book, the identity a comparison preregistration fixes."""
+    from src.cli.commands.backtest import _definition_digest, _vol_aware_clip_config  # noqa: PLC0415
+    from src.common.errors import DataIntegrityError  # noqa: PLC0415
+    from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT  # noqa: PLC0415
+
+    try:
+        digest = _definition_digest(
+            FLOW_MOM_TOP20_ACCOUNT_UNIT, ml_tilt=bool(args.ml_tilt), clip=_vol_aware_clip_config(args),
+        )
+    except (DataIntegrityError, ValueError) as exc:
+        raise SystemExit(f"definition-digest refused: {exc}") from exc
+    print(digest)  # noqa: T201
 
 
 def _family_of(strategy_id: str) -> str:
     if strategy_id.startswith("flow_mom"):
         return "flow_mom"
     return strategy_id
-
-
-def _utc_series(values: pd.Series, label: str) -> pd.Series:
-    if not isinstance(values, pd.Series) or values.empty:
-        raise DataIntegrityError(f"{label} must be a non-empty Series")
-    series = pd.Series(values.to_numpy(dtype="float64"), index=values.index, dtype="float64")
-    if not isinstance(series.index, pd.DatetimeIndex):
-        raise DataIntegrityError(f"{label} must carry a DatetimeIndex")
-    index = series.index
-    if index.tz is None:
-        index = index.tz_localize("UTC")
-    series.index = index.tz_convert("UTC")
-    return series
 
 
 def _read_unit_run(run_dir: Path) -> tuple[dict[str, Any], pd.Series, pd.Series, pd.Series, dict[str, float]]:
@@ -107,33 +165,6 @@ def _read_unit_run(run_dir: Path) -> tuple[dict[str, Any], pd.Series, pd.Series,
 def _read_neighbor_stress(run_dir: Path) -> pd.Series:
     daily = pd.read_parquet(Path(run_dir) / "daily.parquet")
     return _utc_series(pd.Series(daily["stress_return"].to_numpy(dtype="float64"), index=daily.index), "neighbor")
-
-
-def _deployed_from_equity(frame: pd.DataFrame, capital: float, label: str) -> pd.Series:
-    values = frame["equity"].to_numpy(dtype="float64")
-    if not values.size or not math.isfinite(capital) or capital <= 0 or not np.isfinite(values).all() or (values < 0).any():
-        raise DataIntegrityError("account equity and initial capital must be finite and non-negative with positive capital")
-    previous = np.concatenate(([capital], values[:-1]))
-    if bool(((previous == 0) & (values > 0)).any()):
-        raise DataIntegrityError("account equity resurrects after liquidation")
-    returns = np.divide(values, previous, out=np.ones_like(values), where=previous > 0) - 1.0
-    return _utc_series(pd.Series(returns, index=frame.index), label)
-
-
-def _survival_flags(payload: dict[str, Any]) -> tuple[bool, bool, int]:
-    try:
-        base_raw = payload["liquidated_at"]
-        breaches_raw = payload["initial_margin_breaches"]
-        stress_raw = payload["stress_execution"]["liquidated_at"]
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise DataIntegrityError("account run predates survival accounting") from exc
-    if base_raw is not None and not isinstance(base_raw, str):
-        raise DataIntegrityError("account run predates survival accounting")
-    if stress_raw is not None and not isinstance(stress_raw, str):
-        raise DataIntegrityError("account run predates survival accounting")
-    if type(breaches_raw) is not int or breaches_raw < 0:
-        raise DataIntegrityError("account run predates survival accounting")
-    return base_raw is not None, stress_raw is not None, breaches_raw
 
 
 def _account_max_leverage(frame: pd.DataFrame) -> float:
@@ -564,6 +595,125 @@ def run_evaluate_strategy_command(args: argparse.Namespace) -> None:
     raise SystemExit(_EXIT_BY_VERDICT[str(evaluation.verdict)])
 
 
+def run_evaluate_compare_command(args: argparse.Namespace) -> None:
+    """Print the paired comparison, persist its envelope, and map the verdict to an exit code."""
+    from src.evaluation.compare import compare_runs, load_account_run, load_comparison_criteria
+    from src.evaluation.comparison_prereg import compare_with_prereg
+
+    prereg_arg = getattr(args, "prereg", None)
+    allow_policy_diff = list(getattr(args, "allow_policy_diff", None) or [])
+    if prereg_arg is not None and (args.split is not None or allow_policy_diff):
+        raise SystemExit("compare refused: --prereg excludes --split and --allow-policy-diff")
+    baseline = load_account_run(Path(args.baseline_run))
+    candidate = load_account_run(Path(args.candidate_run))
+    test_end = pd.Timestamp(args.test_end) if args.test_end else None
+    try:
+        if prereg_arg is not None:
+            if test_end is not None:
+                raise DataIntegrityError("--prereg fixes the test window; omit --test-end")
+            _prereg, result = compare_with_prereg(Path(prereg_arg), baseline, candidate)
+        else:
+            criteria = load_comparison_criteria(Path(args.criteria))
+            split = pd.Timestamp(args.split) if args.split else None
+            result = compare_runs(
+                baseline, candidate, criteria, split=split, test_end=test_end,
+                allowed_policy_diff=frozenset(allow_policy_diff),
+            )
+    except DataIntegrityError as exc:
+        raise SystemExit(f"compare refused: {exc}") from exc
+    for check in result.checks:
+        print(f"{check.group:10s} {check.code:24s} value={check.value} threshold={check.threshold} " f"passed={check.passed} :: {check.reason}")  # noqa: T201
+    print(f"verdict={result.verdict} digest={result.digest}")  # noqa: T201
+    out_dir = BACKTESTS_DIR / "evaluation"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    out_path = out_dir / f"compare_{result.candidate}_{stamp}_{result.digest[:12]}.json"
+    out_path.write_text(
+        json.dumps(
+            {
+                "verdict": str(result.verdict),
+                "digest": result.digest,
+                "criteria_digest": result.criteria_digest,
+                "baseline": result.baseline,
+                "candidate": result.candidate,
+                "split": result.split.isoformat(),
+                "test_end": result.test_end.isoformat(),
+                "reference_days": result.reference_days,
+                "test_days": result.test_days,
+                "baseline_account_sha256": result.baseline_account_sha256,
+                "candidate_account_sha256": result.candidate_account_sha256,
+                "baseline_daily_sha256": result.baseline_daily_sha256,
+                "candidate_daily_sha256": result.candidate_daily_sha256,
+                "prereg_digest": result.prereg_digest,
+                "allowed_policy_diff": list(result.allowed_policy_diff),
+                "checks": [
+                    {"code": c.code, "group": c.group, "passed": c.passed, "value": c.value,
+                     "threshold": c.threshold, "reason": c.reason}
+                    for c in result.checks
+                ],
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    logger.info("[EVAL] compare baseline=%s candidate=%s verdict=%s digest=%s path=%s",
+                result.baseline, result.candidate, result.verdict, result.digest, out_path)
+    raise SystemExit(_EXIT_BY_COMPARISON[str(result.verdict)])
+
+
+def _parse_pinned_policy(items: list[str]) -> dict[str, object]:
+    pinned: dict[str, object] = {}
+    for item in items:
+        key, sep, raw = item.partition("=")
+        if not sep or not key or key in pinned:
+            raise DataIntegrityError(f"--allow-policy-diff expects unique key=<json value>, got {item!r}")
+        try:
+            pinned[key] = json.loads(raw)
+        except ValueError as exc:
+            raise DataIntegrityError(f"--allow-policy-diff value is not JSON: {item!r}") from exc
+    return pinned
+
+
+def run_evaluate_compare_register_command(args: argparse.Namespace) -> None:
+    """Freeze a comparison preregistration in the active private store and print its path and digest."""
+    from src.evaluation.compare import load_comparison_criteria
+    from src.evaluation.comparison_prereg import ComparisonPrereg, register_comparison
+    from src.strategy.store import refuse_example_store
+
+    try:
+        refuse_example_store("comparison registration")
+        pinned = _parse_pinned_policy(args.allow_policy_diff)
+        baseline_pinned = _parse_pinned_policy(getattr(args, "baseline_policy", None) or [])
+        split = pd.Timestamp(args.split)
+        test_end = pd.Timestamp(args.test_end)
+        model_dir = getattr(args, "candidate_ml_tilt_models", None)
+        prefix: tuple[tuple[str, str], ...] = ()
+        if model_dir is not None:
+            from src.strategy.release import ml_tilt_manifest  # noqa: PLC0415
+
+            prefix = tuple((str(b), str(h)) for b, h in ml_tilt_manifest(Path(model_dir))["ml_tilt_models"])
+        prereg = ComparisonPrereg(
+            name=args.name,
+            strategy_id=args.strategy,
+            criteria=load_comparison_criteria(Path(args.criteria)),
+            baseline_definition_digest=args.baseline_digest,
+            candidate_definition_digest=args.candidate_digest,
+            allowed_policy_diff=tuple(sorted(pinned)),
+            baseline_policy=baseline_pinned,
+            candidate_policy=pinned,
+            candidate_model_prefix=prefix,
+            split=split if split.tzinfo is not None else split.tz_localize("UTC"),
+            test_end=test_end if test_end.tzinfo is not None else test_end.tz_localize("UTC"),
+            registered_at=pd.Timestamp.now(tz="UTC"),
+        )
+        path = register_comparison(prereg)
+    except DataIntegrityError as exc:
+        raise SystemExit(f"compare-register refused: {exc}") from exc
+    print(f"path={path} digest={prereg.digest}")  # noqa: T201
+    logger.info("[EVAL] compare-register name=%s digest=%s path=%s", prereg.name, prereg.digest, path)
+
+
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -583,6 +733,7 @@ def _bootstrap_provenance_ok(bootstrap: Path, account: dict[str, Any], manifest:
         and meta.get("strategy_id") == FLOW_MOM_TOP20.strategy_id
         and meta.get("evaluation_start") == account.get("evaluation_start")
         and meta.get("evaluation_end") == account.get("evaluation_end")
+        and meta.get("risk_overlay_digest") == account.get("risk_overlay_digest")
     )
 
 
@@ -606,7 +757,12 @@ def _ml_tilt_checks(args: argparse.Namespace, account: dict[str, Any], manifest:
 
 def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
     """Validate the C1 evidence triple and return the acceptance block fields; raises SystemExit on any refusal."""
+    from src.core.params import ACCOUNT_MEAN_HAIRCUT  # noqa: PLC0415
+    from src.evaluation.compare import ComparisonVerdict, load_account_run  # noqa: PLC0415
+    from src.evaluation.comparison_prereg import compare_with_prereg  # noqa: PLC0415
     from src.strategy.release import ML_TILT_PREREG_VERDICT_RELPATH, load_release, ml_tilt_manifest  # noqa: PLC0415
+    from src.strategy.risk_overlays import signal_digest_with_overlay  # noqa: PLC0415
+    from src.strategy.sizing import account_growth_policy  # noqa: PLC0415
     from src.strategy.store import strategy_store_root  # noqa: PLC0415
 
     bootstrap = Path(args.bootstrap)
@@ -617,7 +773,10 @@ def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit("ml-tilt-accept refused: base release is not accepted")
     account_run = Path(args.account_run)
     account_path = account_run / "account.json"
-    account = json.loads(account_path.read_text(encoding="utf-8"))
+    account_bytes = account_path.read_bytes()
+    account = json.loads(account_bytes.decode("utf-8"))
+    account_sha256 = hashlib.sha256(account_bytes).hexdigest()
+    bootstrap_sha256 = _sha256_file(bootstrap)
     manifest = ml_tilt_manifest(Path(args.models))
     accepted_policy = str(release.sizing.get("execution_policy", ""))
     failed = [name for name, ok in _ml_tilt_checks(args, account, manifest, accepted_policy).items() if not ok]
@@ -627,17 +786,63 @@ def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
     verdict = json.loads(verdict_path.read_text(encoding="utf-8"))
     if verdict["C1"]["PASS"] is not True:
         raise SystemExit("ml-tilt-accept refused: preregistered C1 verdict is not PASS")
+    overlay_digest = account.get("risk_overlay_digest")
+    if account.get("signal_digest") != signal_digest_with_overlay(manifest["ml_tilt_digest"], overlay_digest):
+        raise SystemExit("ml-tilt-accept refused: account signal digest does not bind the ML tilt and overlay digests")
+    if account.get("definition_digest") != signal_digest_with_overlay(manifest["ml_tilt_definition"], overlay_digest):
+        raise SystemExit("ml-tilt-accept refused: account definition digest does not match the ML definition and overlay")
+    raw_haircut = account["policy"]["mean_haircut"]
+    if isinstance(raw_haircut, bool) or not isinstance(raw_haircut, (int, float)) or not math.isfinite(raw_haircut):
+        raise SystemExit("ml-tilt-accept refused: account policy mean_haircut must be a finite number")
+    mean_haircut = float(raw_haircut)
+    live_policy = {key: value for key, value in asdict(account_growth_policy()).items() if key != "mean_haircut"}
+    if {key: value for key, value in account["policy"].items() if key != "mean_haircut"} != live_policy:
+        raise SystemExit("ml-tilt-accept refused: account policy differs from the live growth policy beyond mean_haircut")
+    beyond_c1 = overlay_digest is not None or mean_haircut != ACCOUNT_MEAN_HAIRCUT
+    baseline_arg = getattr(args, "baseline_run", None)
+    prereg_arg = getattr(args, "comparison_prereg", None)
+    if (baseline_arg is None) != (prereg_arg is None):
+        raise SystemExit("ml-tilt-accept refused: --baseline-run and --comparison-prereg must be given together")
+    if beyond_c1 and baseline_arg is None:
+        raise SystemExit("ml-tilt-accept refused: beyond-C1 book requires --baseline-run and --comparison-prereg")
+    comparison_digest: str | None = None
+    comparison_prereg_sha: str | None = None
+    if baseline_arg is not None and prereg_arg is not None:
+        baseline = load_account_run(Path(baseline_arg))
+        candidate = load_account_run(account_run)
+        if candidate.account_sha256 != account_sha256:
+            raise SystemExit("ml-tilt-accept refused: account run changed during acceptance")
+        prereg, comparison = compare_with_prereg(
+            Path(prereg_arg), baseline, candidate, require_post_registration_look=True,
+        )
+        if prereg.split < max(candidate.design_data_cutoff, release.design_data_cutoff):
+            raise SystemExit("ml-tilt-accept refused: preregistered test window must start at or after the design cutoff")
+        prefix = [list(item) for item in prereg.candidate_model_prefix]
+        if not prefix or [list(map(str, m)) for m in manifest["ml_tilt_models"][: len(prefix)]] != prefix:
+            raise SystemExit("ml-tilt-accept refused: model set does not keep the models pinned at registration")
+        if "mean_haircut" not in prereg.allowed_policy_diff:
+            raise SystemExit("ml-tilt-accept refused: comparison prereg must pin mean_haircut for both runs")
+        if comparison.verdict != ComparisonVerdict.PASS:
+            raise SystemExit(f"ml-tilt-accept refused: preregistered comparison verdict is {comparison.verdict}")
+        comparison_digest = comparison.digest
+        comparison_prereg_sha = _sha256_file(Path(prereg_arg))
+    if _sha256_file(bootstrap) != bootstrap_sha256:
+        raise SystemExit("ml-tilt-accept refused: bootstrap changed during acceptance")
     return {
         "definition_digest": manifest["ml_tilt_definition"],
         "models": [(boundary, sha) for boundary, sha in manifest["ml_tilt_models"]],
-        "unit_bootstrap_sha256": _sha256_file(Path(args.bootstrap)),
+        "unit_bootstrap_sha256": bootstrap_sha256,
         "target_capital_usdt": float(account["capital"]),
         "execution_policy": accepted_policy,
         "account_run": account_run.name,
-        "account_sha256": _sha256_file(account_path),
+        "account_sha256": account_sha256,
         "account_ml_tilt_digest": manifest["ml_tilt_digest"],
         "prereg_verdict_sha256": _sha256_file(verdict_path),
         "accepted_at": pd.Timestamp.now(tz="UTC").isoformat(),
+        "risk_overlay_digest": overlay_digest,
+        "mean_haircut": mean_haircut,
+        "comparison_digest": comparison_digest,
+        "comparison_prereg_sha256": comparison_prereg_sha,
     }
 
 
