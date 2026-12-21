@@ -385,7 +385,7 @@ def test_source_module_size_budget() -> None:
         # Cycle phases stay co-located to preserve runtime module-global test seams;
         # explicit phase contracts add lines while reducing orchestration complexity.
         # spec 17: venue snapshot passthrough, disabled-collection audit, genesis alert.
-        "src/live/runner.py": 2160,  # C2 run-manifest overlay/haircut/role keys; ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
+        "src/live/runner.py": 2164,  # live_risk_overlay_digest for the C2 acceptance binding; C2 run-manifest overlay/haircut/role keys; ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
         "src/live/scheduler.py": 1189,  # C2 follower refresh wait and shared-writer skips; IP-ban aware retry backoff; pre-release kline prefetch slots.
         "src/live/alerting.py": 711,  # C2 follower run-id alert prefix and dedupe key; ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).
@@ -426,9 +426,9 @@ def test_source_module_size_budget() -> None:
         # Drill transport-fault scenarios share one wire-record helper set; splitting would duplicate it.
         "src/live/testnet_drill/scenarios/transport_faults.py": 710,
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
-        "src/engine/strategy_backtest.py": 841,  # research vol-aware clip overlay request field and digest; ML tilt 1h-native training source mode; snapshot feature import.
+        "src/engine/strategy_backtest.py": 858,  # definition_signal_digest; research vol-aware clip overlay request field and digest; ML tilt 1h-native training source mode; snapshot feature import.
         # ML tilt (C1): strategy/account --ml-tilt-models and the ml-train command.
-        "src/cli/commands/backtest.py": 865,  # --vol-aware-clip-ref / --kelly-mean-haircut flags and overlay holdout-look digest; ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit; trainer import outside release-digested ml_tilt.py.
+        "src/cli/commands/backtest.py": 880,  # definition digest journaled with holdout looks; --vol-aware-clip-ref / --kelly-mean-haircut flags and overlay holdout-look digest; ml-train 1h-native source and beyond_until line; ml-boundary-job subcommand; release source planes before fit; trainer import outside release-digested ml_tilt.py.
     }
     measured = {
         str(path): len(path.read_text(encoding="utf-8").splitlines())

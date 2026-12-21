@@ -39,6 +39,37 @@ _PAYLOAD_KEYS = frozenset({
 })
 
 
+def _validate_digests(baseline: str, candidate: str) -> None:
+    for label, value in (("baseline_definition_digest", baseline), ("candidate_definition_digest", candidate)):
+        if not isinstance(value, str) or not _HEX64_RE.fullmatch(value):
+            raise DataIntegrityError(f"comparison prereg {label} must be hex64")
+    if candidate == baseline:
+        raise DataIntegrityError("comparison prereg candidate digest must differ from baseline")
+
+
+def _validate_policy_pins(
+    allowed_policy_diff: tuple[str, ...], baseline_policy: Mapping[str, object], candidate_policy: Mapping[str, object],
+) -> None:
+    allowed = allowed_policy_diff
+    if not all(isinstance(key, str) and key for key in allowed) or list(allowed) != sorted(set(allowed)):
+        raise DataIntegrityError("comparison prereg allowed_policy_diff must be sorted unique non-empty strings")
+    for label, pinned in (("baseline_policy", baseline_policy), ("candidate_policy", candidate_policy)):
+        if not isinstance(pinned, Mapping) or set(pinned) != set(allowed):
+            raise DataIntegrityError(f"comparison prereg {label} must pin exactly the allowed_policy_diff keys")
+        for pinned_value in pinned.values():
+            if isinstance(pinned_value, bool) or not isinstance(pinned_value, (int, float, str)):
+                raise DataIntegrityError(f"comparison prereg {label} values must be numbers or strings")
+
+
+def _validate_model_prefix(prefix: tuple[tuple[str, str], ...]) -> None:
+    if not isinstance(prefix, tuple) or not all(
+        isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str) and item[0]
+        and isinstance(item[1], str) and _HEX64_RE.fullmatch(item[1])
+        for item in prefix
+    ) or [item[0] for item in prefix] != sorted({item[0] for item in prefix}):
+        raise DataIntegrityError("comparison prereg candidate_model_prefix must be sorted unique (boundary, sha256) pairs")
+
+
 @dataclass(frozen=True, slots=True)
 class ComparisonPrereg:
     name: str
@@ -65,30 +96,9 @@ class ComparisonPrereg:
             raise DataIntegrityError("comparison prereg strategy_id must be the canonical strategy id")
         if not isinstance(self.criteria, ComparisonCriteria):
             raise DataIntegrityError("comparison prereg criteria must be ComparisonCriteria")
-        for label, value in (
-            ("baseline_definition_digest", self.baseline_definition_digest),
-            ("candidate_definition_digest", self.candidate_definition_digest),
-        ):
-            if not isinstance(value, str) or not _HEX64_RE.fullmatch(value):
-                raise DataIntegrityError(f"comparison prereg {label} must be hex64")
-        if self.candidate_definition_digest == self.baseline_definition_digest:
-            raise DataIntegrityError("comparison prereg candidate digest must differ from baseline")
-        allowed = self.allowed_policy_diff
-        if not all(isinstance(key, str) and key for key in allowed) or list(allowed) != sorted(set(allowed)):
-            raise DataIntegrityError("comparison prereg allowed_policy_diff must be sorted unique non-empty strings")
-        for label in ("baseline_policy", "candidate_policy"):
-            pinned = getattr(self, label)
-            if not isinstance(pinned, Mapping) or set(pinned) != set(allowed):
-                raise DataIntegrityError(f"comparison prereg {label} must pin exactly the allowed_policy_diff keys")
-            for pinned_value in pinned.values():
-                if isinstance(pinned_value, bool) or not isinstance(pinned_value, (int, float, str)):
-                    raise DataIntegrityError(f"comparison prereg {label} values must be numbers or strings")
-        if not isinstance(self.candidate_model_prefix, tuple) or not all(
-            isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str) and item[0]
-            and isinstance(item[1], str) and _HEX64_RE.fullmatch(item[1])
-            for item in self.candidate_model_prefix
-        ) or [item[0] for item in self.candidate_model_prefix] != sorted({item[0] for item in self.candidate_model_prefix}):
-            raise DataIntegrityError("comparison prereg candidate_model_prefix must be sorted unique (boundary, sha256) pairs")
+        _validate_digests(self.baseline_definition_digest, self.candidate_definition_digest)
+        _validate_policy_pins(self.allowed_policy_diff, self.baseline_policy, self.candidate_policy)
+        _validate_model_prefix(self.candidate_model_prefix)
         if self.criteria.alpha < COMPARISON_MIN_ALPHA:
             raise DataIntegrityError(f"comparison prereg alpha must be >= {COMPARISON_MIN_ALPHA} (smaller alpha is more lenient)")
         _utc(self.split, "split")
