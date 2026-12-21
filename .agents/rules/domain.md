@@ -27,6 +27,7 @@ paths:
 - **Parameter Surface Robustness:** No knife-edge alpha; require stable plateaus across neighboring regimes.
 - **Strict Out-of-Sample Isolation:** Keep discovery/training and evaluation temporally separated; never leak validation statistics into model formulation.
 - **Observe Freely, Never Adapt:** Post-design (holdout) data may be observed any number of times, but every observation is journaled with the signal digest that made it. Logic changed after observing a window may not use that window as acceptance evidence; it needs data no other signal digest has seen.
+- **Paired Comparison Only:** Judge a candidate against a baseline only via `evaluate compare` on canonical account runs; ad-hoc harness verdicts never gate a spec or promotion.
 
 ## 5. Tail-Risk & Ruin
 - **Conservation Law:** Ledgers (cash, asset units, fees, taxes) reconcile exactly in integer base units (KRW/cents) or `Decimal`; float valuations use `rtol`/`atol` (`pytest.approx`), never exact equality.

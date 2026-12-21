@@ -529,7 +529,8 @@ def _load_strategy_source(
         np.tile(completed[:, None], (1, len(census))),
         index=grid_1h, columns=list(census),
     ).apply(lambda col: pd.to_datetime(col).dt.tz_localize("UTC"))
-    funding_by_symbol, funding_failures = _load_funding_series(list(census))
+    funding_dir = Path(root).resolve().parent / "funding" if request.data_root is not None else None
+    funding_by_symbol, funding_failures = _load_funding_series(list(census), funding_dir=funding_dir)
     hourly_panels = {key: panel[key] for key in ("close", "quote_vol", "taker_buy_quote")}
     return daily_close, daily_quote_volume, hourly_panels, hourly_available_at, census, funding_by_symbol, funding_failures, root
 

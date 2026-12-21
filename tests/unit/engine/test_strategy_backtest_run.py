@@ -348,7 +348,7 @@ def test_load_strategy_source_reads_full_census(monkeypatch: pytest.MonkeyPatch,
         return panel
 
     monkeypatch.setattr(run_mod, "load_base_panel", _fake_panel)
-    monkeypatch.setattr(run_mod, "_load_funding_series", lambda symbols: ({"A": pd.Series(dtype="float64")}, {"B": "missing"}))
+    monkeypatch.setattr(run_mod, "_load_funding_series", lambda symbols, **_kwargs: ({"A": pd.Series(dtype="float64")}, {"B": "missing"}))
     monkeypatch.setattr(run_mod, "assert_mhs_stage_allocation", lambda **kwargs: admitted.append(0))
     request = _request()
     budget = run_mod.resolve_mhs_memory_budget(None)
@@ -1132,7 +1132,7 @@ def _install_audit_panel(monkeypatch: pytest.MonkeyPatch, census: tuple[str, ...
         return panel
 
     monkeypatch.setattr(run_mod, "load_base_panel", _fake_panel)
-    monkeypatch.setattr(run_mod, "_load_funding_series", lambda symbols: ({}, {}))
+    monkeypatch.setattr(run_mod, "_load_funding_series", lambda symbols, **_kwargs: ({}, {}))
 
 
 def test_audit_horizon_equals_evaluation_end(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -1226,7 +1226,7 @@ def test_audit_once_per_neighbor_set(monkeypatch: pytest.MonkeyPatch, tmp_path) 
         return panels
 
     monkeypatch.setattr(run_mod, "load_base_panel", panel)
-    monkeypatch.setattr(run_mod, "_load_funding_series", lambda symbols: ({}, {}))
+    monkeypatch.setattr(run_mod, "_load_funding_series", lambda symbols, **_kwargs: ({}, {}))
     monkeypatch.setattr(run_mod, "evaluate_strategy_backtest", lambda *a, **k: _evidence())
     import src.engine.backtest_persist as persist_mod
 
@@ -1301,3 +1301,31 @@ def test_source_registry_changes_and_read_errors_fail_closed(monkeypatch) -> Non
     monkeypatch.setattr(run_mod, "venue_halt_registry_for_root", unreadable)
     with pytest.raises(DataIntegrityError, match="registry unreadable"):
         run_mod.load_strategy_source(request)
+
+
+def test_data_root_routes_funding_dir(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """An explicit data lake reads funding from its sibling funding root, never the canonical one."""
+    from pathlib import Path as _Path
+
+    idx = pd.date_range("2021-01-01", periods=50, freq="h", tz="UTC")
+    panel = {
+        key: pd.DataFrame(100.0, index=idx, columns=["A"], dtype="float64")
+        for key in ("close", "quote_vol", "taker_buy_quote")
+    }
+    seen: list[object] = []
+
+    def _spy(symbols: list[str], *, funding_dir: _Path | None = None) -> tuple[dict, dict]:
+        seen.append(funding_dir)
+        return {}, {}
+
+    monkeypatch.setattr(run_mod, "load_base_panel", lambda *a, **k: panel)
+    monkeypatch.setattr(run_mod, "assert_mhs_stage_allocation", lambda **kwargs: None)
+    monkeypatch.setattr(run_mod, "_load_funding_series", _spy)
+    budget = run_mod.resolve_mhs_memory_budget(None)
+
+    run_mod._load_strategy_source(
+        _request(data_root=_Path(tmp_path / "lake" / "ohlcv")), budget, None, settlement_audit="training_1h",
+    )
+    run_mod._load_strategy_source(_request(), budget, None, settlement_audit="training_1h")
+
+    assert seen == [(tmp_path / "lake" / "funding").resolve(), None]

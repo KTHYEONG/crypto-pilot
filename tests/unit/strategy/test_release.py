@@ -695,3 +695,37 @@ def test_ml_tilt_manifest_requires_store_section(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(release_mod, "ml_tilt_values", lambda: None)
     with pytest.raises(DataIntegrityError, match=r"\[ml_tilt\] section"):
         release_mod.ml_tilt_manifest(tmp_path)
+
+
+def test_record_acceptance_atomic(tmp_path) -> None:
+    """Acceptance replaces the record in one step: no temporary sibling survives."""
+    root = tmp_path / "root"
+    target = root / "crypto-pilot" / "releases"
+    target.mkdir(parents=True)
+    shutil.copy(release_path("flow_mom_top20"), target / "flow_mom_top20.json")
+    release = load_release("flow_mom_top20", root=root)
+    accepted = record_acceptance(
+        "flow_mom_top20", spec_digest=release.spec_digest, evaluation_digest="eval-atomic", root=root,
+    )
+    assert accepted.verdict == "accept"
+    assert not (target / "flow_mom_top20.json.tmp").exists()
+
+
+def test_record_acceptance_failed_replace_keeps_record(tmp_path, monkeypatch) -> None:
+    """A crash before the replace leaves the previous record byte-identical."""
+    import src.strategy.release as release_mod
+
+    root = tmp_path / "root"
+    target = root / "crypto-pilot" / "releases"
+    target.mkdir(parents=True)
+    shutil.copy(release_path("flow_mom_top20"), target / "flow_mom_top20.json")
+    before = (target / "flow_mom_top20.json").read_bytes()
+    release = load_release("flow_mom_top20", root=root)
+
+    def _crash(*_args, **_kwargs):
+        raise OSError("simulated crash")
+
+    monkeypatch.setattr(release_mod.os, "replace", _crash)
+    with pytest.raises(OSError, match="simulated crash"):
+        record_acceptance("flow_mom_top20", spec_digest=release.spec_digest, evaluation_digest="eval-crash", root=root)
+    assert (target / "flow_mom_top20.json").read_bytes() == before

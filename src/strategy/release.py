@@ -404,7 +404,9 @@ def record_acceptance(
         raise DataIntegrityError(f"release record unreadable: {path}") from exc
     raw["evaluation_digest"] = evaluation_digest
     raw["verdict"] = "accept"
-    path.write_text(json.dumps(raw, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(json.dumps(raw, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
     return load_release(canonical, root=root)
 
 

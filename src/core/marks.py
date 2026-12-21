@@ -6,6 +6,7 @@ import logging
 import os
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -25,6 +26,8 @@ _logger = logging.getLogger("MhsHorizonDiagnostic")
 
 def _load_funding_series(
     symbols: list[str],
+    *,
+    funding_dir: Path | None = None,
 ) -> tuple[dict[str, pd.Series], dict[str, str]]:
     """Load per-symbol funding series plus the symbols silently dropped on load.
 
@@ -38,7 +41,7 @@ def _load_funding_series(
     series: dict[str, pd.Series] = {}
     dropped: dict[str, str] = {}
     for sym in symbols:
-        path = funding_path(sym)
+        path = funding_path(sym) if funding_dir is None else funding_dir / funding_path(sym).name
         if not path.exists():
             dropped[sym] = "missing"
             continue
