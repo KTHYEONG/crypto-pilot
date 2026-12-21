@@ -37,7 +37,7 @@ def test_account_payload_golden_schema(tmp_path: Path, monkeypatch: pytest.Monke
     payload = json.loads((run_dir / "account.json").read_text(encoding="utf-8"))
     assert payload.pop("statistics_limitations") == ["ACCOUNT_FUNDING_ATTRIBUTION_UNAVAILABLE"]
     assert payload.pop("stress_execution")["taker_fee_bps"] == 18.0
-    assert set(payload) == {"strategy_id", "capital", "execution", "policy", "venue_captured_at", "venue_path", "evaluation_start", "evaluation_end", "cagr", "mdd", "daily_mdd", "final_equity", "liquidated_at", "mean_exposure", "min_exposure", "last_exposure", "skipped_orders", "untraded_fraction", "initial_margin_breaches", "fee_paid", "impact_paid", "funding_paid", "fallback_ladder_symbols", "missing_filter_symbols", "moment_source", "entry_anchor", "unit_reference", "venue_rules_applied_retroactively", "signal_digest", "reconciliation", "created_at", "statistics", "design_data_cutoff"}
+    assert set(payload) == {"strategy_id", "capital", "execution", "policy", "venue_captured_at", "venue_path", "evaluation_start", "evaluation_end", "cagr", "mdd", "daily_mdd", "final_equity", "liquidated_at", "mean_exposure", "min_exposure", "last_exposure", "skipped_orders", "untraded_fraction", "initial_margin_breaches", "fee_paid", "impact_paid", "funding_paid", "fallback_ladder_symbols", "missing_filter_symbols", "moment_source", "entry_anchor", "unit_reference", "venue_rules_applied_retroactively", "signal_digest", "definition_digest", "reconciliation", "created_at", "statistics", "design_data_cutoff"}
     assert set(payload["execution"]) == {"mode", "maker_fee_bps", "taker_fee_bps", "passive_window_bars", "maker_fill_fraction"}
     assert set(payload["policy"]) == {"kind", "exposure_max", "exposure_step", "mean_haircut", "prior_days", "min_moment_days", "shock_per_unit", "margin_reserve", "initial_margin_cap", "impact_y"}
     assert set(payload["unit_reference"]) == {"capital", "cagr", "mdd", "daily_mdd", "maker_fill_fraction"}
@@ -134,6 +134,7 @@ def test_account_payload_matches_pre_refactor_capture(case: str, tmp_path: Path,
     from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT
 
     assert data.pop("signal_digest") == strategy_signal_digest(FLOW_MOM_TOP20_ACCOUNT_UNIT)
+    assert data.pop("definition_digest") == strategy_signal_digest(FLOW_MOM_TOP20_ACCOUNT_UNIT)
     canonical = (data.get("reconciliation") or {}).get("reference_canonical")
     if canonical is not None:
         assert canonical.pop("name_clip") == pytest.approx(FLOW_MOM_TOP20_ACCOUNT_UNIT.name_clip)
@@ -257,7 +258,7 @@ def test_persist_wraps_statistics_failures(tmp_path: Path, monkeypatch: pytest.M
         persist_mod._persist_account_run(
             request=request, strategy=object(), policy=object(), unit=ledger,
             result=ledger, stress=ledger, reconciliation={},
-            rules_captured_at="t", venue_path="v",
+            rules_captured_at="t", venue_path="v", definition_digest="d" * 64,
         )
     monkeypatch.setattr(
         persist_mod, "_account_path_statistics",
@@ -267,7 +268,7 @@ def test_persist_wraps_statistics_failures(tmp_path: Path, monkeypatch: pytest.M
         persist_mod._persist_account_run(
             request=request, strategy=object(), policy=object(), unit=ledger,
             result=ledger, stress=ledger, reconciliation={},
-            rules_captured_at="t", venue_path="v",
+            rules_captured_at="t", venue_path="v", definition_digest="d" * 64,
         )
 
 def test_account_statistics_rejects_misaligned_stress_and_unknown_funding(tmp_path: Path) -> None:

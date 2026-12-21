@@ -10,6 +10,7 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Final
 
 import pandas as pd
 
@@ -27,9 +28,14 @@ from src.strategy.store import strategy_store_root
 COMPARISON_PREREG_RELDIR = Path("crypto-pilot/research/comparisons")
 _NAME_RE = re.compile(r"[a-z0-9_-]+")
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
+# A run FAILs when its test value falls below the alpha quantile, so a smaller alpha is more lenient.
+# Each extra registration is another chance to pass: alpha may never drop below the floor, and looks are capped.
+COMPARISON_MIN_ALPHA: Final[float] = 0.05
+COMPARISON_MAX_LOOKS: Final[int] = 2
 _PAYLOAD_KEYS = frozenset({
-    "name", "strategy_id", "criteria", "baseline_signal_digest", "candidate_signal_digest",
-    "allowed_policy_diff", "baseline_policy", "candidate_policy", "split", "test_end", "registered_at",
+    "name", "strategy_id", "criteria", "baseline_definition_digest", "candidate_definition_digest",
+    "allowed_policy_diff", "baseline_policy", "candidate_policy", "candidate_model_prefix",
+    "split", "test_end", "registered_at",
 })
 
 
@@ -38,11 +44,12 @@ class ComparisonPrereg:
     name: str
     strategy_id: str
     criteria: ComparisonCriteria
-    baseline_signal_digest: str
-    candidate_signal_digest: str
+    baseline_definition_digest: str
+    candidate_definition_digest: str
     allowed_policy_diff: tuple[str, ...]
     baseline_policy: Mapping[str, object]
     candidate_policy: Mapping[str, object]
+    candidate_model_prefix: tuple[tuple[str, str], ...]
     split: pd.Timestamp
     test_end: pd.Timestamp
     registered_at: pd.Timestamp
@@ -59,12 +66,12 @@ class ComparisonPrereg:
         if not isinstance(self.criteria, ComparisonCriteria):
             raise DataIntegrityError("comparison prereg criteria must be ComparisonCriteria")
         for label, value in (
-            ("baseline_signal_digest", self.baseline_signal_digest),
-            ("candidate_signal_digest", self.candidate_signal_digest),
+            ("baseline_definition_digest", self.baseline_definition_digest),
+            ("candidate_definition_digest", self.candidate_definition_digest),
         ):
             if not isinstance(value, str) or not _HEX64_RE.fullmatch(value):
                 raise DataIntegrityError(f"comparison prereg {label} must be hex64")
-        if self.candidate_signal_digest == self.baseline_signal_digest:
+        if self.candidate_definition_digest == self.baseline_definition_digest:
             raise DataIntegrityError("comparison prereg candidate digest must differ from baseline")
         allowed = self.allowed_policy_diff
         if not all(isinstance(key, str) and key for key in allowed) or list(allowed) != sorted(set(allowed)):
@@ -76,6 +83,14 @@ class ComparisonPrereg:
             for pinned_value in pinned.values():
                 if isinstance(pinned_value, bool) or not isinstance(pinned_value, (int, float, str)):
                     raise DataIntegrityError(f"comparison prereg {label} values must be numbers or strings")
+        if not isinstance(self.candidate_model_prefix, tuple) or not all(
+            isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str) and item[0]
+            and isinstance(item[1], str) and _HEX64_RE.fullmatch(item[1])
+            for item in self.candidate_model_prefix
+        ) or [item[0] for item in self.candidate_model_prefix] != sorted({item[0] for item in self.candidate_model_prefix}):
+            raise DataIntegrityError("comparison prereg candidate_model_prefix must be sorted unique (boundary, sha256) pairs")
+        if self.criteria.alpha < COMPARISON_MIN_ALPHA:
+            raise DataIntegrityError(f"comparison prereg alpha must be >= {COMPARISON_MIN_ALPHA} (smaller alpha is more lenient)")
         _utc(self.split, "split")
         _utc(self.test_end, "test_end")
         _utc(self.registered_at, "registered_at")
@@ -92,11 +107,12 @@ class ComparisonPrereg:
             "name": self.name,
             "strategy_id": self.strategy_id,
             "criteria": asdict(self.criteria),
-            "baseline_signal_digest": self.baseline_signal_digest,
-            "candidate_signal_digest": self.candidate_signal_digest,
+            "baseline_definition_digest": self.baseline_definition_digest,
+            "candidate_definition_digest": self.candidate_definition_digest,
             "allowed_policy_diff": list(self.allowed_policy_diff),
             "baseline_policy": dict(self.baseline_policy),
             "candidate_policy": dict(self.candidate_policy),
+            "candidate_model_prefix": [list(item) for item in self.candidate_model_prefix],
             "split": self.split.isoformat(),
             "test_end": self.test_end.isoformat(),
             "registered_at": self.registered_at.isoformat(),
@@ -141,11 +157,12 @@ def load_comparison_prereg(path: Path) -> ComparisonPrereg:
         name=raw["name"],
         strategy_id=raw["strategy_id"],
         criteria=comparison_criteria_from_mapping(raw["criteria"]),
-        baseline_signal_digest=raw["baseline_signal_digest"],
-        candidate_signal_digest=raw["candidate_signal_digest"],
+        baseline_definition_digest=raw["baseline_definition_digest"],
+        candidate_definition_digest=raw["candidate_definition_digest"],
         allowed_policy_diff=tuple(allowed),
         baseline_policy=raw["baseline_policy"],
         candidate_policy=raw["candidate_policy"],
+        candidate_model_prefix=_parse_model_prefix(raw["candidate_model_prefix"]),
         split=_parse_utc(raw["split"], "split"),
         test_end=_parse_utc(raw["test_end"], "test_end"),
         registered_at=_parse_utc(raw["registered_at"], "registered_at"),
@@ -154,7 +171,7 @@ def load_comparison_prereg(path: Path) -> ComparisonPrereg:
 
 def assert_prereg_fresh(prereg: ComparisonPrereg, *, root: Path | None = None) -> None:
     for row in read_holdout_looks(prereg.strategy_id, root=root):
-        if row.get("signal_digest") != prereg.candidate_signal_digest:
+        if row.get("definition_digest") != prereg.candidate_definition_digest:
             continue
         window_end = pd.Timestamp(str(row["window_end"]))
         if window_end <= prereg.split:
@@ -181,7 +198,7 @@ def _assert_observed_after_registration(prereg: ComparisonPrereg, *, root: Path 
         if not isinstance(recorded_raw, str) or not recorded_raw:
             raise DataIntegrityError("comparison prereg freshness unprovable: holdout look lacks recorded_at")
         after = _parse_utc(recorded_raw, "recorded_at") > prereg.registered_at
-        if row.get("signal_digest") != prereg.candidate_signal_digest:
+        if row.get("definition_digest") != prereg.candidate_definition_digest:
             if not after:
                 raise DataIntegrityError(
                     "comparison prereg unusable: another signal observed the test window before registration"
@@ -193,7 +210,34 @@ def _assert_observed_after_registration(prereg: ComparisonPrereg, *, root: Path 
         raise DataIntegrityError("comparison prereg unproven: no journaled candidate look of the test window after registration")
 
 
+def _parse_model_prefix(raw: object) -> tuple[tuple[str, str], ...]:
+    if not isinstance(raw, list) or not all(isinstance(item, list) and len(item) == 2 for item in raw):
+        raise DataIntegrityError("comparison prereg candidate_model_prefix must be a list of [boundary, sha256] pairs")
+    return tuple((item[0], item[1]) for item in raw)
+
+
+def _family_looks(prereg: ComparisonPrereg, *, root: Path | None) -> int:
+    directory = comparison_prereg_path(prereg.name, root=root).parent
+    if not directory.is_dir():
+        return 0
+    return sum(
+        1 for sibling in sorted(directory.glob("*.json"))
+        if (record := load_comparison_prereg(sibling)).strategy_id == prereg.strategy_id
+        and record.candidate_definition_digest == prereg.candidate_definition_digest
+    )
+
+
+def _assert_family_looks(prereg: ComparisonPrereg, *, root: Path | None, pending: bool) -> None:
+    looks = _family_looks(prereg, root=root) + (1 if pending else 0)
+    if looks > COMPARISON_MAX_LOOKS:
+        raise DataIntegrityError(
+            f"comparison look budget exceeded: {looks} > {COMPARISON_MAX_LOOKS} registrations "
+            f"for candidate definition {prereg.candidate_definition_digest[:12]}"
+        )
+
+
 def register_comparison(prereg: ComparisonPrereg, *, root: Path | None = None) -> Path:
+    _assert_family_looks(prereg, root=root, pending=True)
     path = comparison_prereg_path(prereg.name, root=root)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{prereg.name}.", suffix=".tmp", dir=path.parent)
@@ -234,8 +278,13 @@ def compare_with_prereg(
     family = resolve_strategy_id(prereg.strategy_id)
     if {resolve_strategy_id(baseline.strategy_id), resolve_strategy_id(candidate.strategy_id)} != {family}:
         raise DataIntegrityError("compare runs do not belong to the preregistered strategy")
-    if (baseline.signal_digest, candidate.signal_digest) != (prereg.baseline_signal_digest, prereg.candidate_signal_digest):
-        raise DataIntegrityError("compare runs do not match the preregistered signal digests")
+    for side, run in (("baseline", baseline), ("candidate", candidate)):
+        if run.definition_digest is None:
+            raise DataIntegrityError(f"{side} account run predates definition digests; replay it")
+    if (baseline.definition_digest, candidate.definition_digest) != (
+        prereg.baseline_definition_digest, prereg.candidate_definition_digest,
+    ):
+        raise DataIntegrityError("compare runs do not match the preregistered definition digests")
     for side, run, pinned in (("baseline", baseline, prereg.baseline_policy), ("candidate", candidate, prereg.candidate_policy)):
         for key, value in pinned.items():
             if run.policy.get(key) != value:
@@ -244,6 +293,7 @@ def compare_with_prereg(
         raise DataIntegrityError("compare runs end before the preregistered test_end")
     assert_prereg_fresh(prereg, root=root)
     if require_post_registration_look:
+        _assert_family_looks(prereg, root=root, pending=False)
         _assert_observed_after_registration(prereg, root=root)
     result = compare_runs(
         baseline, candidate, prereg.criteria,

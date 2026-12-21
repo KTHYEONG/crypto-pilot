@@ -86,13 +86,17 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     register = sub.add_parser(
         "compare-register",
         help="Preregister a baseline vs candidate comparison before the candidate observes its test window.",
-        description="Freeze criteria, signal digests and declared policy differences; freshness is proven by the holdout journal.",
+        description="Freeze criteria, definition digests and declared policy differences; freshness is proven by the holdout journal.",
     )
     register.add_argument("--name", required=True, help="Comparison name ([a-z0-9_-]+).")
     register.add_argument("--strategy", default="flow_mom_top20", help="Holdout journal family key.")
     register.add_argument("--criteria", required=True, help="Comparison criteria JSON path.")
-    register.add_argument("--baseline-digest", required=True, help="Baseline signal digest (hex64).")
-    register.add_argument("--candidate-digest", required=True, help="Candidate signal digest (hex64).")
+    register.add_argument("--baseline-digest", required=True, help="Baseline definition digest (hex64, see definition-digest).")
+    register.add_argument("--candidate-digest", required=True, help="Candidate definition digest (hex64, see definition-digest).")
+    register.add_argument(
+        "--candidate-ml-tilt-models", type=Path, default=None,
+        help="Candidate ML model dir: its current models become a prefix every accepted model set must keep.",
+    )
     register.add_argument("--split", required=True, help="UTC reference/test split timestamp.")
     register.add_argument("--test-end", required=True, help="UTC exclusive end of the preregistered test window.")
     register.add_argument("--allow-policy-diff", nargs="*", default=[],
@@ -100,6 +104,29 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     register.add_argument("--baseline-policy", nargs="*", default=[],
                           help="Baseline values for the same keys, as key=<json value>.")
     register.set_defaults(handler=run_evaluate_compare_register_command)
+    definition = sub.add_parser(
+        "definition-digest",
+        help="Print the model-free definition digest of the Top-20 account book.",
+        description="Identity fixed by a preregistration: stable across boundary retrains, bound to the risk overlay.",
+    )
+    definition.add_argument("--ml-tilt", action="store_true", default=False, help="Bind the ML tilt definition.")
+    definition.add_argument("--vol-aware-clip-ref", type=float, default=None, help="Annual sigma reference of the vol-aware clip overlay.")
+    definition.set_defaults(handler=run_definition_digest_command)
+
+
+def run_definition_digest_command(args: argparse.Namespace) -> None:
+    """Print the definition digest of the account book, the identity a comparison preregistration fixes."""
+    from src.cli.commands.backtest import _definition_digest, _vol_aware_clip_config  # noqa: PLC0415
+    from src.common.errors import DataIntegrityError  # noqa: PLC0415
+    from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT  # noqa: PLC0415
+
+    try:
+        digest = _definition_digest(
+            FLOW_MOM_TOP20_ACCOUNT_UNIT, ml_tilt=bool(args.ml_tilt), clip=_vol_aware_clip_config(args),
+        )
+    except (DataIntegrityError, ValueError) as exc:
+        raise SystemExit(f"definition-digest refused: {exc}") from exc
+    print(digest)  # noqa: T201
 
 
 def _family_of(strategy_id: str) -> str:
@@ -660,15 +687,22 @@ def run_evaluate_compare_register_command(args: argparse.Namespace) -> None:
         baseline_pinned = _parse_pinned_policy(getattr(args, "baseline_policy", None) or [])
         split = pd.Timestamp(args.split)
         test_end = pd.Timestamp(args.test_end)
+        model_dir = getattr(args, "candidate_ml_tilt_models", None)
+        prefix: tuple[tuple[str, str], ...] = ()
+        if model_dir is not None:
+            from src.strategy.release import ml_tilt_manifest  # noqa: PLC0415
+
+            prefix = tuple((str(b), str(h)) for b, h in ml_tilt_manifest(Path(model_dir))["ml_tilt_models"])
         prereg = ComparisonPrereg(
             name=args.name,
             strategy_id=args.strategy,
             criteria=load_comparison_criteria(Path(args.criteria)),
-            baseline_signal_digest=args.baseline_digest,
-            candidate_signal_digest=args.candidate_digest,
+            baseline_definition_digest=args.baseline_digest,
+            candidate_definition_digest=args.candidate_digest,
             allowed_policy_diff=tuple(sorted(pinned)),
             baseline_policy=baseline_pinned,
             candidate_policy=pinned,
+            candidate_model_prefix=prefix,
             split=split if split.tzinfo is not None else split.tz_localize("UTC"),
             test_end=test_end if test_end.tzinfo is not None else test_end.tz_localize("UTC"),
             registered_at=pd.Timestamp.now(tz="UTC"),
@@ -755,6 +789,8 @@ def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
     overlay_digest = account.get("risk_overlay_digest")
     if account.get("signal_digest") != signal_digest_with_overlay(manifest["ml_tilt_digest"], overlay_digest):
         raise SystemExit("ml-tilt-accept refused: account signal digest does not bind the ML tilt and overlay digests")
+    if account.get("definition_digest") != signal_digest_with_overlay(manifest["ml_tilt_definition"], overlay_digest):
+        raise SystemExit("ml-tilt-accept refused: account definition digest does not match the ML definition and overlay")
     raw_haircut = account["policy"]["mean_haircut"]
     if isinstance(raw_haircut, bool) or not isinstance(raw_haircut, (int, float)) or not math.isfinite(raw_haircut):
         raise SystemExit("ml-tilt-accept refused: account policy mean_haircut must be a finite number")
@@ -781,6 +817,9 @@ def _ml_tilt_evidence(args: argparse.Namespace) -> dict[str, Any]:
         )
         if prereg.split < max(candidate.design_data_cutoff, release.design_data_cutoff):
             raise SystemExit("ml-tilt-accept refused: preregistered test window must start at or after the design cutoff")
+        prefix = [list(item) for item in prereg.candidate_model_prefix]
+        if not prefix or [list(map(str, m)) for m in manifest["ml_tilt_models"][: len(prefix)]] != prefix:
+            raise SystemExit("ml-tilt-accept refused: model set does not keep the models pinned at registration")
         if "mean_haircut" not in prereg.allowed_policy_diff:
             raise SystemExit("ml-tilt-accept refused: comparison prereg must pin mean_haircut for both runs")
         if comparison.verdict != ComparisonVerdict.PASS:

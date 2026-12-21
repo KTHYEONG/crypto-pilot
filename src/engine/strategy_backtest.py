@@ -54,7 +54,12 @@ from src.strategy.ml_tilt import (
 )
 from src.strategy.ml_tilt_snapshot import snapshot_member_rank_features
 from src.strategy.release import strategy_signal_digest
-from src.strategy.risk_overlays import VolAwareClipConfig, vol_aware_clip, vol_aware_clip_digest
+from src.strategy.risk_overlays import (
+    VolAwareClipConfig,
+    signal_digest_with_overlay,
+    vol_aware_clip,
+    vol_aware_clip_digest,
+)
 from src.strategy.store import MlTiltValues, ml_tilt_values
 from src.strategy.targets import (
     MemberSnapshotCache,
@@ -581,6 +586,17 @@ def ml_tilt_model_digest(strategy: StrategySpec, model_dir: Path) -> str:
     """Digest of the ML variant that ``model_dir`` would score for ``strategy``; fails closed on bad models."""
     values = _required_ml_tilt_values()
     return _ml_tilt_digest(strategy, load_model_set(model_dir, values=values), values)
+
+
+def definition_signal_digest(strategy: StrategySpec, *, ml_tilt: bool, risk_overlay_digest: str | None) -> str:
+    """Model-free identity of what a strategy run trades: book definition, ML definition when tilted, and overlay.
+
+    Stable across boundary retrains, so a preregistration keyed on it survives the 91-day model cycle.
+    Raises:
+        DataIntegrityError: ``ml_tilt`` is set and the strategy store has no ``[ml_tilt]`` section.
+    """
+    base = _ml_tilt_digest(strategy, (), _required_ml_tilt_values()) if ml_tilt else strategy_signal_digest(strategy)
+    return signal_digest_with_overlay(base, risk_overlay_digest)
 
 
 def build_ml_tilt_features(

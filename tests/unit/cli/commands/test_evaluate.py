@@ -1051,6 +1051,7 @@ def _write_compare_run(run_dir: Path, n: int = 400, signal_digest: str = "d" * 6
         "capital": 1000.0,
         "strategy_id": "flow_mom_top20",
         "signal_digest": signal_digest,
+        "definition_digest": signal_digest,
         "execution": {"mode": "maker", "maker_fee_bps": 2.0},
         "policy": {"kind": "growth"},
         "evaluation_start": start.isoformat(),
@@ -1118,11 +1119,12 @@ def _register_prereg(tmp_path: Path, monkeypatch, *, candidate_digest: str) -> t
         criteria=ComparisonCriteria(
             alpha=0.05, mdd_margin=0.05, min_reference_days=30, min_test_days=30, min_year_days=30, max_losing_years=0,
         ),
-        baseline_signal_digest="1" * 64,
-        candidate_signal_digest=candidate_digest,
+        baseline_definition_digest="1" * 64,
+        candidate_definition_digest=candidate_digest,
         allowed_policy_diff=(),
         baseline_policy={},
         candidate_policy={},
+        candidate_model_prefix=(),
         split=pd.Timestamp("2024-10-01", tz="UTC"),
         test_end=pd.Timestamp("2024-12-01", tz="UTC"),
         registered_at=pd.Timestamp.now(tz="UTC"),
@@ -1259,3 +1261,54 @@ def test_compare_with_prereg_rejects_test_end_override(tmp_path, monkeypatch) ->
     args.test_end = "2024-11-01"
     with pytest.raises(SystemExit, match="omit --test-end"):
         evaluate_mod.run_evaluate_compare_command(args)
+
+
+def test_definition_digest_cli_prints_helper_value(capsys) -> None:
+    from src.cli.commands.backtest import _definition_digest, _vol_aware_clip_config
+    from src.strategy.targets import FLOW_MOM_TOP20_ACCOUNT_UNIT
+
+    parser = argparse.ArgumentParser()
+    evaluate_mod.add_evaluate_commands(parser)
+    args = parser.parse_args(["definition-digest", "--vol-aware-clip-ref", "0.5"])
+    args.handler(args)
+    printed = capsys.readouterr().out.strip()
+    expected = _definition_digest(
+        FLOW_MOM_TOP20_ACCOUNT_UNIT, ml_tilt=False, clip=_vol_aware_clip_config(args),
+    )
+    assert printed == expected
+    assert printed != _definition_digest(FLOW_MOM_TOP20_ACCOUNT_UNIT, ml_tilt=False, clip=None)
+
+
+def test_definition_digest_cli_refuses_without_ml_store_section(monkeypatch) -> None:
+    import src.engine.strategy_backtest as run_mod
+
+    monkeypatch.setattr(run_mod, "ml_tilt_values", lambda *a, **k: None)
+    parser = argparse.ArgumentParser()
+    evaluate_mod.add_evaluate_commands(parser)
+    args = parser.parse_args(["definition-digest", "--ml-tilt"])
+    with pytest.raises(SystemExit, match="definition-digest refused"):
+        args.handler(args)
+
+
+def test_definition_digest_cli_refuses_invalid_clip_ref() -> None:
+    parser = argparse.ArgumentParser()
+    evaluate_mod.add_evaluate_commands(parser)
+    args = parser.parse_args(["definition-digest", "--vol-aware-clip-ref", "0"])
+    with pytest.raises(SystemExit, match="definition-digest refused"):
+        args.handler(args)
+
+
+def test_compare_register_pins_candidate_model_prefix(tmp_path, monkeypatch, capsys) -> None:
+    import src.strategy.release as release_mod
+    from src.evaluation.comparison_prereg import comparison_prereg_path, load_comparison_prereg
+
+    store = tmp_path / "store"
+    monkeypatch.setenv("CRYPTO_STRATEGY_STORE", str(store))
+    _bypass_store_guard(monkeypatch)
+    sha = "c" * 64
+    monkeypatch.setattr(release_mod, "ml_tilt_manifest", lambda _d: {"ml_tilt_models": [["2026-09-25T00:00:00+00:00", sha]]})
+    evaluate_mod.run_evaluate_compare_register_command(
+        _compare_register_args(tmp_path, candidate_ml_tilt_models=tmp_path / "models"),
+    )
+    loaded = load_comparison_prereg(comparison_prereg_path("sizing_c2", root=store))
+    assert loaded.candidate_model_prefix == (("2026-09-25T00:00:00+00:00", sha),)

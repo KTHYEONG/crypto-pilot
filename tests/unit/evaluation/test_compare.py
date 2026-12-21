@@ -280,6 +280,15 @@ def test_non_mapping_execution_fails_closed(tmp_path) -> None:
         load_account_run(tmp_path / "baseline")
 
 
+def test_empty_definition_digest_fails_closed(tmp_path) -> None:
+    _write(tmp_path / "baseline", _returns())
+    payload = json.loads((tmp_path / "baseline" / "account.json").read_text(encoding="utf-8"))
+    payload["definition_digest"] = ""
+    (tmp_path / "baseline" / "account.json").write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(DataIntegrityError, match="definition_digest must be a non-empty string"):
+        load_account_run(tmp_path / "baseline")
+
+
 def test_split_outside_evaluation_window_rejected(tmp_path) -> None:
     base = _returns()
     baseline, candidate = _pair(tmp_path, base, base)

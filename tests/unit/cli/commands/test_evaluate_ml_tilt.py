@@ -87,6 +87,7 @@ def evidence(tmp_path, monkeypatch):
         "initial_margin_breaches": 0,
         "ml_tilt_digest": ACCOUNT_DIGEST,
         "signal_digest": ACCOUNT_DIGEST,
+        "definition_digest": DEFINITION,
         "evaluation_start": EVAL_START,
         "evaluation_end": EVAL_END,
     }
@@ -176,6 +177,8 @@ def test_accept_refuses_bad_evidence(evidence, mutate, bootstrap_name, verdict_p
 OVERLAY = "9" * 64
 C2_BASE_SIGNAL = "1" * 64
 C2_CAND_SIGNAL = signal_digest_with_overlay(ACCOUNT_DIGEST, OVERLAY)
+C2_BASE_DEFINITION = C2_BASE_SIGNAL
+C2_CAND_DEFINITION = signal_digest_with_overlay(DEFINITION, OVERLAY)
 C2_CRITERIA = ComparisonCriteria(
     alpha=0.05, mdd_margin=0.05, min_reference_days=30, min_test_days=30, min_year_days=30, max_losing_years=0,
 )
@@ -183,7 +186,7 @@ C2_SPLIT = pd.Timestamp("2026-07-01", tz="UTC")
 C2_INDEX = pd.date_range(EVAL_START, periods=638, freq="D", tz="UTC")
 
 
-def _write_run(run_dir: Path, *, signal: str, haircut: float, overlay: str | None, seed: int = 0,
+def _write_run(run_dir: Path, *, signal: str, definition: str, haircut: float, overlay: str | None, seed: int = 0,
                worse: bool = False) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
@@ -197,6 +200,7 @@ def _write_run(run_dir: Path, *, signal: str, haircut: float, overlay: str | Non
         "capital": 300.0,
         "strategy_id": "flow_mom_top20",
         "signal_digest": signal,
+        "definition_digest": definition,
         "risk_overlay_digest": overlay,
         "execution": {"mode": "maker", "maker_fee_bps": 2.0, "taker_fee_bps": 5.0},
         "policy": _growth_policy(haircut),
@@ -211,17 +215,19 @@ def _write_run(run_dir: Path, *, signal: str, haircut: float, overlay: str | Non
     (run_dir / "account.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
-def _register_c2(evidence, *, allowed=("mean_haircut",), candidate=C2_CAND_SIGNAL, candidate_haircut=0.25,
-                 look: bool = True) -> Path:
+def _register_c2(evidence, *, allowed=("mean_haircut",), candidate=C2_CAND_DEFINITION, candidate_haircut=0.25,
+                 look: bool = True,
+                 prefix: tuple[tuple[str, str], ...] = (("2026-10-01T00:00:00+00:00", MODEL_SHA),)) -> Path:
     prereg = ComparisonPrereg(
         name="c2_book",
         strategy_id="flow_mom_top20",
         criteria=C2_CRITERIA,
-        baseline_signal_digest=C2_BASE_SIGNAL,
-        candidate_signal_digest=candidate,
+        baseline_definition_digest=C2_BASE_DEFINITION,
+        candidate_definition_digest=candidate,
         allowed_policy_diff=tuple(allowed),
         baseline_policy=dict.fromkeys(allowed, ACCOUNT_MEAN_HAIRCUT),
         candidate_policy=dict.fromkeys(allowed, candidate_haircut),
+        candidate_model_prefix=prefix,
         split=C2_SPLIT,
         test_end=pd.Timestamp(EVAL_END),
         registered_at=pd.Timestamp.now(tz="UTC"),
@@ -230,20 +236,22 @@ def _register_c2(evidence, *, allowed=("mean_haircut",), candidate=C2_CAND_SIGNA
     if look:
         record_holdout_look(
             "flow_mom_top20", "s" * 64, (C2_SPLIT, pd.Timestamp(EVAL_END)),
-            path=releases_dir() / "flow_mom.holdout.jsonl", signal_digest=candidate, purpose="account",
+            path=releases_dir() / "flow_mom.holdout.jsonl", signal_digest=C2_CAND_SIGNAL, purpose="account",
+            definition_digest=candidate,
         )
     return path
 
 
 def _c2_candidate(evidence, *, worse: bool = False) -> None:
-    _write_run(evidence["run"], signal=C2_CAND_SIGNAL, haircut=0.25, overlay=OVERLAY, seed=0, worse=worse)
+    _write_run(evidence["run"], signal=C2_CAND_SIGNAL, definition=C2_CAND_DEFINITION, haircut=0.25, overlay=OVERLAY,
+               seed=0, worse=worse)
     _write_bootstrap(evidence["bootstrap"], risk_overlay_digest=OVERLAY)
 
 
 @pytest.fixture
 def c2_baseline(evidence, tmp_path) -> Path:
     run = tmp_path / "base-c1"
-    _write_run(run, signal=C2_BASE_SIGNAL, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None, seed=0)
+    _write_run(run, signal=C2_BASE_SIGNAL, definition=C2_BASE_DEFINITION, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None, seed=0)
     return run
 
 
@@ -281,8 +289,8 @@ def test_comparison_args_must_come_together(evidence, c2_baseline) -> None:
 
 
 def test_c1_accept_with_fresh_prereg_records_comparison_evidence(evidence, c2_baseline) -> None:
-    _write_run(evidence["run"], signal=ACCOUNT_DIGEST, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None)
-    prereg_path = _register_c2(evidence, candidate=ACCOUNT_DIGEST, candidate_haircut=ACCOUNT_MEAN_HAIRCUT)
+    _write_run(evidence["run"], signal=ACCOUNT_DIGEST, definition=DEFINITION, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None)
+    prereg_path = _register_c2(evidence, candidate=DEFINITION, candidate_haircut=ACCOUNT_MEAN_HAIRCUT)
     run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline),
                                      comparison_prereg=str(prereg_path), write=True))
     acceptance = load_release("flow_mom_top20", root=evidence["store"]).ml_tilt_acceptance
@@ -407,8 +415,8 @@ def test_accept_refuses_prereg_without_post_registration_look(evidence, c2_basel
 
 
 def test_accept_refuses_prereg_not_pinning_haircut(evidence, c2_baseline) -> None:
-    _write_run(evidence["run"], signal=ACCOUNT_DIGEST, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None)
-    prereg_path = _register_c2(evidence, allowed=(), candidate=ACCOUNT_DIGEST)
+    _write_run(evidence["run"], signal=ACCOUNT_DIGEST, definition=DEFINITION, haircut=ACCOUNT_MEAN_HAIRCUT, overlay=None)
+    prereg_path = _register_c2(evidence, allowed=(), candidate=DEFINITION)
     with pytest.raises(SystemExit, match="must pin mean_haircut"):
         run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
 
@@ -440,7 +448,22 @@ def test_accept_refuses_window_seen_by_another_signal_first(evidence, c2_baselin
     record_holdout_look(
         "flow_mom_top20", "s" * 64, (C2_SPLIT, pd.Timestamp(EVAL_END)),
         path=releases_dir() / "flow_mom.holdout.jsonl", signal_digest=C2_BASE_SIGNAL, purpose="account",
+        definition_digest=C2_BASE_DEFINITION,
     )
     prereg_path = _register_c2(evidence)
     with pytest.raises(SystemExit, match="another signal observed the test window"):
+        run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))
+
+
+def test_accept_refuses_definition_mismatch(evidence) -> None:
+    _write_account(evidence, lambda a: a.update(definition_digest="e" * 64))
+    with pytest.raises(SystemExit, match="definition digest does not match"):
+        run_ml_tilt_accept_command(_args(evidence))
+
+
+@pytest.mark.parametrize("prefix", [(), (("2026-10-01T00:00:00+00:00", "e" * 64),)])
+def test_accept_refuses_models_not_keeping_registered_prefix(evidence, c2_baseline, prefix) -> None:
+    _c2_candidate(evidence)
+    prereg_path = _register_c2(evidence, prefix=prefix)
+    with pytest.raises(SystemExit, match="models pinned at registration"):
         run_ml_tilt_accept_command(_args(evidence, baseline_run=str(c2_baseline), comparison_prereg=str(prereg_path)))

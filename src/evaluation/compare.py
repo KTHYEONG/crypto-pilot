@@ -72,6 +72,7 @@ class AccountRun:
     evaluation_end: pd.Timestamp
     design_data_cutoff: pd.Timestamp
     liquidated: bool
+    definition_digest: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +179,9 @@ def load_account_run(run_dir: Path) -> AccountRun:
         strategy_id = payload["strategy_id"]
         if not isinstance(strategy_id, str) or not strategy_id:
             raise DataIntegrityError("account strategy_id must be a non-empty string")
+        definition_digest = payload.get("definition_digest")
+        if definition_digest is not None and (not isinstance(definition_digest, str) or not definition_digest):
+            raise DataIntegrityError("account definition_digest must be a non-empty string when present")
         return AccountRun(
             run_id=root.name,
             account_sha256=account_sha256,
@@ -192,6 +196,7 @@ def load_account_run(run_dir: Path) -> AccountRun:
             evaluation_end=_utc_timestamp(payload["evaluation_end"]),
             design_data_cutoff=_utc_timestamp(payload["design_data_cutoff"]),
             liquidated=bool(base_liq or stress_liq or breaches > 0),
+            definition_digest=definition_digest,
         )
     except (DataIntegrityError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise DataIntegrityError(f"account run unreadable: {run_dir}: {exc}") from exc
