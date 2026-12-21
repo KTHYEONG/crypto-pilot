@@ -16,7 +16,7 @@ from src.evaluation.holdout import record_holdout_look
 from src.strategy.release import releases_dir
 from src.strategy.risk_overlays import signal_digest_with_overlay
 
-from src.cli.commands.evaluate import run_ml_tilt_accept_command
+from src.cli.commands.evaluate_ml_tilt import run_ml_tilt_accept_command
 from src.core.params import ACCOUNT_MEAN_HAIRCUT
 from src.evaluation.compare import ComparisonCriteria
 from src.evaluation.comparison_prereg import ComparisonPrereg, register_comparison
@@ -422,9 +422,9 @@ def test_accept_refuses_prereg_not_pinning_haircut(evidence, c2_baseline) -> Non
 
 
 def test_accept_refuses_bootstrap_swapped_mid_acceptance(evidence, monkeypatch) -> None:
-    import src.cli.commands.evaluate as evaluate_mod
+    import src.cli.commands.evaluate_ml_tilt as evaluate_ml_mod
 
-    real = evaluate_mod._sha256_file
+    real = evaluate_ml_mod._sha256_file
     calls: list[Path] = []
 
     def _drifting(path: Path) -> str:
@@ -432,7 +432,7 @@ def test_accept_refuses_bootstrap_swapped_mid_acceptance(evidence, monkeypatch) 
         digest = real(path)
         return "0" * 64 if Path(path) == evidence["bootstrap"] and calls.count(Path(path)) > 1 else digest
 
-    monkeypatch.setattr(evaluate_mod, "_sha256_file", _drifting)
+    monkeypatch.setattr(evaluate_ml_mod, "_sha256_file", _drifting)
     with pytest.raises(SystemExit, match="bootstrap changed during acceptance"):
         run_ml_tilt_accept_command(_args(evidence))
 
