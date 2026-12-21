@@ -15,6 +15,15 @@ import pandas as pd
 
 from src.common.errors import DataIntegrityError
 from src.common.paths import BACKTESTS_DIR
+from src.evaluation.account_runs import (
+    account_survival_flags as _survival_flags,
+)
+from src.evaluation.account_runs import (
+    deployed_returns_from_equity as _deployed_from_equity,
+)
+from src.evaluation.account_runs import (
+    utc_series as _utc_series,
+)
 from src.strategy.features import FEATURE_REGISTRY
 from src.strategy.targets import (
     FLOW_MOM_TOP20,
@@ -26,6 +35,7 @@ from src.strategy.targets import (
 logger = logging.getLogger("EvaluateCli")
 
 _EXIT_BY_VERDICT = {"accept": 0, "inconclusive": 2, "reject": 3, "invalid": 4}
+_EXIT_BY_COMPARISON = {"pass": 0, "inconclusive": 2, "fail": 3, "invalid": 4}
 
 
 def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
@@ -56,25 +66,23 @@ def add_evaluate_commands(evaluate_parser: argparse.ArgumentParser) -> None:
     accept.add_argument("--execution-policy", required=True, help="Daemon execution policy, compared verbatim by the release gate.")
     accept.add_argument("--write", action="store_true", default=False, help="Write the block into the active store working tree.")
     accept.set_defaults(handler=run_ml_tilt_accept_command)
+    compare = sub.add_parser(
+        "compare",
+        help="Paired baseline vs candidate verdict on two finished `backtest account` runs (same engine, cost and sizing).",
+        description="Paired baseline vs candidate verdict on two finished `backtest account` runs (same engine, cost and sizing).",
+    )
+    compare.add_argument("--baseline-run", required=True, help="Finished baseline `backtest account` run directory.")
+    compare.add_argument("--candidate-run", required=True, help="Finished candidate `backtest account` run directory.")
+    compare.add_argument("--criteria", required=True, help="Comparison criteria JSON path.")
+    compare.add_argument("--split", default=None, help="Optional UTC reference/test split timestamp.")
+    compare.add_argument("--test-end", default=None, help="Optional UTC exclusive test end timestamp.")
+    compare.set_defaults(handler=run_evaluate_compare_command)
 
 
 def _family_of(strategy_id: str) -> str:
     if strategy_id.startswith("flow_mom"):
         return "flow_mom"
     return strategy_id
-
-
-def _utc_series(values: pd.Series, label: str) -> pd.Series:
-    if not isinstance(values, pd.Series) or values.empty:
-        raise DataIntegrityError(f"{label} must be a non-empty Series")
-    series = pd.Series(values.to_numpy(dtype="float64"), index=values.index, dtype="float64")
-    if not isinstance(series.index, pd.DatetimeIndex):
-        raise DataIntegrityError(f"{label} must carry a DatetimeIndex")
-    index = series.index
-    if index.tz is None:
-        index = index.tz_localize("UTC")
-    series.index = index.tz_convert("UTC")
-    return series
 
 
 def _read_unit_run(run_dir: Path) -> tuple[dict[str, Any], pd.Series, pd.Series, pd.Series, dict[str, float]]:
@@ -107,33 +115,6 @@ def _read_unit_run(run_dir: Path) -> tuple[dict[str, Any], pd.Series, pd.Series,
 def _read_neighbor_stress(run_dir: Path) -> pd.Series:
     daily = pd.read_parquet(Path(run_dir) / "daily.parquet")
     return _utc_series(pd.Series(daily["stress_return"].to_numpy(dtype="float64"), index=daily.index), "neighbor")
-
-
-def _deployed_from_equity(frame: pd.DataFrame, capital: float, label: str) -> pd.Series:
-    values = frame["equity"].to_numpy(dtype="float64")
-    if not values.size or not math.isfinite(capital) or capital <= 0 or not np.isfinite(values).all() or (values < 0).any():
-        raise DataIntegrityError("account equity and initial capital must be finite and non-negative with positive capital")
-    previous = np.concatenate(([capital], values[:-1]))
-    if bool(((previous == 0) & (values > 0)).any()):
-        raise DataIntegrityError("account equity resurrects after liquidation")
-    returns = np.divide(values, previous, out=np.ones_like(values), where=previous > 0) - 1.0
-    return _utc_series(pd.Series(returns, index=frame.index), label)
-
-
-def _survival_flags(payload: dict[str, Any]) -> tuple[bool, bool, int]:
-    try:
-        base_raw = payload["liquidated_at"]
-        breaches_raw = payload["initial_margin_breaches"]
-        stress_raw = payload["stress_execution"]["liquidated_at"]
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise DataIntegrityError("account run predates survival accounting") from exc
-    if base_raw is not None and not isinstance(base_raw, str):
-        raise DataIntegrityError("account run predates survival accounting")
-    if stress_raw is not None and not isinstance(stress_raw, str):
-        raise DataIntegrityError("account run predates survival accounting")
-    if type(breaches_raw) is not int or breaches_raw < 0:
-        raise DataIntegrityError("account run predates survival accounting")
-    return base_raw is not None, stress_raw is not None, breaches_raw
 
 
 def _account_max_leverage(frame: pd.DataFrame) -> float:
@@ -562,6 +543,53 @@ def run_evaluate_strategy_command(args: argparse.Namespace) -> None:
         record_acceptance(strategy_id, spec_digest=evaluation.spec_digest, evaluation_digest=evaluation.digest,
                           expected_criteria_digest=evaluation.criteria_digest)
     raise SystemExit(_EXIT_BY_VERDICT[str(evaluation.verdict)])
+
+
+def run_evaluate_compare_command(args: argparse.Namespace) -> None:
+    """Print the paired comparison, persist its envelope, and map the verdict to an exit code."""
+    from src.evaluation.compare import compare_runs, load_account_run, load_comparison_criteria
+
+    criteria = load_comparison_criteria(Path(args.criteria))
+    baseline = load_account_run(Path(args.baseline_run))
+    candidate = load_account_run(Path(args.candidate_run))
+    split = pd.Timestamp(args.split) if args.split else None
+    test_end = pd.Timestamp(args.test_end) if args.test_end else None
+    result = compare_runs(baseline, candidate, criteria, split=split, test_end=test_end)
+    for check in result.checks:
+        print(f"{check.group:10s} {check.code:24s} value={check.value} threshold={check.threshold} " f"passed={check.passed} :: {check.reason}")  # noqa: T201
+    print(f"verdict={result.verdict} digest={result.digest}")  # noqa: T201
+    out_dir = BACKTESTS_DIR / "evaluation"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = pd.Timestamp.now(tz="UTC").strftime("%Y%m%dT%H%M%SZ")
+    out_path = out_dir / f"compare_{result.candidate}_{stamp}_{result.digest[:12]}.json"
+    out_path.write_text(
+        json.dumps(
+            {
+                "verdict": str(result.verdict),
+                "digest": result.digest,
+                "criteria_digest": result.criteria_digest,
+                "baseline": result.baseline,
+                "candidate": result.candidate,
+                "split": result.split.isoformat(),
+                "test_end": result.test_end.isoformat(),
+                "reference_days": result.reference_days,
+                "test_days": result.test_days,
+                "baseline_account_sha256": result.baseline_account_sha256,
+                "candidate_account_sha256": result.candidate_account_sha256,
+                "checks": [
+                    {"code": c.code, "group": c.group, "passed": c.passed, "value": c.value,
+                     "threshold": c.threshold, "reason": c.reason}
+                    for c in result.checks
+                ],
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    logger.info("[EVAL] compare baseline=%s candidate=%s verdict=%s digest=%s path=%s",
+                result.baseline, result.candidate, result.verdict, result.digest, out_path)
+    raise SystemExit(_EXIT_BY_COMPARISON[str(result.verdict)])
 
 
 def _sha256_file(path: Path) -> str:

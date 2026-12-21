@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import types
 from pathlib import Path
@@ -1037,3 +1038,58 @@ def test_informational_values_do_not_change_evaluation_digest(tmp_path, monkeypa
     assert first["informational"] != second["informational"]
     assert first["digest"] == second["digest"]
     assert first["verdict"] == second["verdict"]
+
+
+def _write_compare_run(run_dir: Path, n: int = 400) -> None:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    start = pd.Timestamp("2024-01-01", tz="UTC")
+    index = pd.date_range(start, periods=n, freq="D", tz="UTC")
+    rng = np.random.default_rng(0)
+    equity = 1000.0 * np.cumprod(1.0 + 0.001 + 0.01 * rng.standard_normal(n))
+    pd.DataFrame({"equity": equity, "exposure": np.ones(n)}, index=index).to_parquet(run_dir / "account_daily.parquet")
+    (run_dir / "account.json").write_text(json.dumps({
+        "capital": 1000.0,
+        "execution": {"mode": "maker", "maker_fee_bps": 2.0},
+        "policy": {"kind": "growth"},
+        "evaluation_start": start.isoformat(),
+        "evaluation_end": (start + pd.Timedelta(days=n)).isoformat(),
+        "design_data_cutoff": (start + pd.Timedelta(days=300)).isoformat(),
+        "liquidated_at": None,
+        "initial_margin_breaches": 0,
+        "stress_execution": {"liquidated_at": None},
+    }), encoding="utf-8")
+
+
+def test_compare_cli_exit_and_envelope(tmp_path, monkeypatch, capsys) -> None:
+    import src.common.paths as paths_mod
+    import src.evaluation.compare as compare_mod
+
+    monkeypatch.setattr(paths_mod, "BACKTESTS_DIR", tmp_path / "backtests")
+    monkeypatch.setattr(evaluate_mod, "BACKTESTS_DIR", tmp_path / "backtests")
+    monkeypatch.setattr(compare_mod, "REPORT_BOOTSTRAP_PATHS", 200)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    _write_compare_run(base)
+    _write_compare_run(cand)
+    criteria = tmp_path / "criteria.json"
+    criteria.write_text(json.dumps({
+        "alpha": 0.05, "mdd_margin": 0.05, "min_reference_days": 30,
+        "min_test_days": 30, "min_year_days": 30, "max_losing_years": 0,
+    }), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        evaluate_mod.run_evaluate_compare_command(argparse.Namespace(
+            baseline_run=str(base), candidate_run=str(cand), criteria=str(criteria), split=None, test_end=None,
+        ))
+    envelope_path = next((tmp_path / "backtests" / "evaluation").glob("compare_cand_*.json"))
+    envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
+    assert exc.value.code == {"pass": 0, "inconclusive": 2, "fail": 3, "invalid": 4}[envelope["verdict"]]
+    assert envelope["digest"] in capsys.readouterr().out
+    assert envelope["baseline_account_sha256"] == hashlib.sha256((base / "account.json").read_bytes()).hexdigest()
+    assert envelope["candidate_account_sha256"] == hashlib.sha256((cand / "account.json").read_bytes()).hexdigest()
+
+
+def test_compare_leaf_registered_with_required_args() -> None:
+    parser = argparse.ArgumentParser()
+    evaluate_mod.add_evaluate_commands(parser)
+    args = parser.parse_args(["compare", "--baseline-run", "b", "--candidate-run", "c", "--criteria", "k.json"])
+    assert args.handler is evaluate_mod.run_evaluate_compare_command
+    assert (args.baseline_run, args.candidate_run, args.criteria, args.split, args.test_end) == ("b", "c", "k.json", None, None)
