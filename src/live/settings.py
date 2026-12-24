@@ -272,6 +272,10 @@ class LiveSettings(BaseSettings):
     vol_aware_clip_ref: float | None = None
     # Posterior-Kelly mean haircut override; None = registered account growth policy.
     kelly_mean_haircut: float | None = None
+    # Short loss guard: exit a short once its loss since the last rebalance reaches this fraction of equity.
+    short_guard_loss_fraction: float = 0.15
+    short_guard_slippage_bps: float = 50.0
+    short_guard_path: str | None = None
     order_journal_path: str | None = None
     weights_path: str | None = None
     journal_recovery_lookback_hours: float = 72.0
@@ -423,6 +427,20 @@ class LiveSettings(BaseSettings):
     def _bounded_kelly_haircut(cls, value: float | None) -> float | None:
         if value is not None and not (math.isfinite(value) and 0.0 <= value < 1.0):
             raise ValueError(f"kelly_mean_haircut must be finite in [0, 1), got {value!r}")
+        return value
+
+    @field_validator("short_guard_loss_fraction")
+    @classmethod
+    def _bounded_short_guard_loss(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 < value < 1.0):
+            raise ValueError(f"short_guard_loss_fraction must be finite in (0, 1), got {value!r}")
+        return value
+
+    @field_validator("short_guard_slippage_bps")
+    @classmethod
+    def _non_negative_short_guard_slippage(cls, value: float) -> float:
+        if not (math.isfinite(value) and value >= 0.0):
+            raise ValueError(f"short_guard_slippage_bps must be finite and >= 0, got {value!r}")
         return value
 
     @field_validator("record_run_id")
@@ -730,6 +748,8 @@ class LiveSettings(BaseSettings):
             self.ledger_path = str(run_root / "position_ledger.json")
         if self.order_journal_path is None:
             self.order_journal_path = str(run_root / "order_journal.jsonl")
+        if self.short_guard_path is None:
+            self.short_guard_path = str(run_root / "short_guard_plan.json")
         if self.weights_path is None:
             self.weights_path = str(run_root / "target_weights.parquet")
         if self.fills_dir is None:
@@ -759,6 +779,10 @@ class LiveSettings(BaseSettings):
         tests replace, and because the owning state modules import this module.
         """
         return _resolve_optional_path(self.ledger_path, default)
+
+    def resolved_short_guard_path(self, default: Callable[[], Path]) -> Path:
+        """Short guard plan location: the configured (or ``record_run_id``-derived) path, else ``default()``."""
+        return _resolve_optional_path(self.short_guard_path, default)
 
     def resolved_order_journal_path(self, default: Callable[[], Path]) -> Path:
         """Position order journal location: the configured (or ``record_run_id``-derived) path, else ``default()``.

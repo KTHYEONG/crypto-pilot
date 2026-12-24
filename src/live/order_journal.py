@@ -29,6 +29,7 @@ FillKind = Literal[
     "recovered",
     "venue_force_close",
     "operator_resync",
+    "short_guard",
 ]
 
 _FILL_KINDS: frozenset[str] = frozenset(
@@ -38,6 +39,7 @@ _FILL_KINDS: frozenset[str] = frozenset(
         "recovered",
         "venue_force_close",
         "operator_resync",
+        "short_guard",
     }
 )
 _SIDES: frozenset[str] = frozenset({"BUY", "SELL"})

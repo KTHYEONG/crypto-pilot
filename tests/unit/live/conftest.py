@@ -70,11 +70,13 @@ def _isolate_live_state_paths(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None
     import src.live.portfolio_state as portfolio_state
     import src.live.runner as runner
     import src.live.scheduler as scheduler
+    import src.live.short_guard_cycle as short_guard_cycle
     import src.live.tax_ledger as tax_ledger
 
     state = tmp_path / "isolated_state"
     replacements = {
         "default_order_journal_path": state / "order_journal.jsonl",
+        "default_short_guard_path": state / "short_guard_plan.json",
         "default_tax_ledger_dir": state / "tax_ledger",
         "default_venue_tax_ledger_root": state / "venue_tax_ledger",
         "default_execution_quality_dir": state / "execution_quality",
@@ -82,7 +84,7 @@ def _isolate_live_state_paths(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None
         "default_portfolio_state_dir": state / "portfolio_state",
     }
     # order_journal keeps its real helper: nothing inside that module calls it, and its default is asserted directly.
-    for module in (tax_ledger, execution_quality, microstructure, portfolio_state, runner, ledger_resync):
+    for module in (tax_ledger, execution_quality, microstructure, portfolio_state, runner, ledger_resync, short_guard_cycle):
         for name, target in replacements.items():
             if hasattr(module, name):
                 monkeypatch.setattr(module, name, lambda target=target: target)

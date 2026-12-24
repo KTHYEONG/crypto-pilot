@@ -106,6 +106,7 @@ from src.live.portfolio_state import (
 from src.live.recovery import recover_unresolved_orders, settle_unresolved_orders
 from src.live.rest import BinanceFuturesRestClient, parse_rate_limits
 from src.live.settings import ExecutionMode, LiveSettings
+from src.live.short_guard_cycle import arm_short_guards, book_short_guard_hits
 from src.live.signal import (
     assert_signal_available,
     assert_signal_fresh,
@@ -865,6 +866,7 @@ def _current_run_manifest(settings: LiveSettings, now: pd.Timestamp) -> dict[str
         **ml,
         "risk_overlay_digest": overlay_digest,
         "kelly_mean_haircut": settings.kelly_mean_haircut,
+        "short_guard_loss_fraction": settings.short_guard_loss_fraction,
         "daemon_role": settings.daemon_role,
         "git_sha": os.environ.get("GIT_SHA"),
         "started_at": now.isoformat(),
@@ -894,7 +896,7 @@ def check_run_manifest_compatible(settings: LiveSettings) -> dict[str, Any] | No
     current = _current_run_manifest(settings, pd.Timestamp.now(tz="UTC"))
     compared = (
         "strategy_id", "name_clip", "execution_policy", "mode", "unit_bootstrap_sha256", "ml_tilt_digest",
-        "risk_overlay_digest", "kelly_mean_haircut",
+        "risk_overlay_digest", "kelly_mean_haircut", "short_guard_loss_fraction",
     )
     mismatched = [key for key in compared if raw.get(key) != current.get(key)]
     if not mismatched:
@@ -914,11 +916,15 @@ def check_run_manifest_compatible(settings: LiveSettings) -> dict[str, Any] | No
         allowed.add("name_clip")
     if "ml_tilt_digest" in mismatched and _ml_tilt_models_appended(raw, current):
         allowed.add("ml_tilt_digest")
+    if "short_guard_loss_fraction" in mismatched and "short_guard_loss_fraction" not in raw:
+        allowed.add("short_guard_loss_fraction")
     if set(mismatched) <= allowed and allowed:
         for key in allowed:
             raw[key] = current[key]
         if "ml_tilt_digest" in allowed:
             raw["ml_tilt_models"] = current["ml_tilt_models"]
+        if "short_guard_loss_fraction" in allowed:
+            raw["short_guard_effective_from"] = pd.Timestamp.now(tz="UTC").isoformat()
         return raw
     key = mismatched[0]
     raise DataIntegrityError(f"run manifest mismatch key={key} manifest={raw.get(key)!r} current={current.get(key)!r}")
@@ -1617,6 +1623,14 @@ def run_shadow_cycle(
         sweep = pre_trade.sweep
         derisk_reasons = list(pre_trade.derisk_reasons)
         frozen_symbols = pre_trade.frozen_symbols
+        if settings.mode.suppresses_mutations:
+            ledger_state = book_short_guard_hits(
+                settings, audit, journal=journal, ledger_state=ledger_state, ledger_path=ledger_path,
+                market_client=market_client, delisted=_delisted_held_symbols(ledger_state.positions, exchange_info_payload, now_ts),
+                run_id=run_id, now=now_ts, notify=_notify_event,
+                commit=lambda state, guard_attempt: _commit_and_record(settings, ledger_path, state, journal, audit, fallback_attempt=guard_attempt, equity=None, executed_decision_time=None),
+            )
+            ledger_positions = ledger_state.positions
 
         # weights already loaded as effective row (reused)
         current_positions = effective_positions(settings.mode, snapshot, ledger_positions)
@@ -1892,6 +1906,10 @@ def run_shadow_cycle(
         _write_portfolio_state_fail_soft(
             settings, audit, final_state=final_state, snapshot=snapshot, equity=equity, marks=marks,
             intent_count=len(outcomes), dropped_fraction=dropped_fraction, decision_time=decision_time,
+        )
+        arm_short_guards(
+            settings, audit, journal=journal, final_state=final_state, marks={**decision_marks, **marks},
+            filters=filters, equity=equity, decision_time=decision_time, now=now_ts,
         )
         depth_summary = _stop_depth(settings.exec_depth_post_window_s)
         if depth_summary is not None:

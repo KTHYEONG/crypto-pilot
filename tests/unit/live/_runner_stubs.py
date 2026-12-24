@@ -41,6 +41,19 @@ class StubMarketClient:
     def book_ticker(self, symbol: str) -> dict[str, str]:
         return {"bidPrice": "100.00", "askPrice": "101.00"}
 
+    #: (symbol, minute open) -> price of that minute; every other minute is flat at 100.50.
+    minute_prices: dict[tuple[str, pd.Timestamp], str] = {}
+
+    def request(self, method: str, path: str, params=None, *, signed=False) -> Any:
+        assert path in ("/fapi/v1/markPriceKlines", "/fapi/v1/klines"), path
+        assert not signed
+        first = -(-params["startTime"] // 60_000) * 60_000
+        rows = []
+        for open_ms in range(first, params["endTime"] + 1, 60_000)[: params["limit"]]:
+            price = self.minute_prices.get((params["symbol"], pd.Timestamp(open_ms, unit="ms", tz="UTC")), "100.50")
+            rows.append([open_ms, price, price, price, price, "1", open_ms + 59_999])
+        return rows
+
 
 class StubOrderClient:
     def request(self, method: str, path: str, params=None, *, signed=False) -> Any:

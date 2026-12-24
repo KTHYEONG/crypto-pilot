@@ -166,3 +166,26 @@ def test_check_none_without_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyP
     settings, _, _, _ = _seed_run_cycle_artifact(tmp_path, monkeypatch, "flow_mom_check_absent_20261108")
 
     assert runner_mod.check_run_manifest_compatible(settings) is None
+
+
+def test_guard_value_added_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A manifest predating the short guard key accepts the current value once; any later change fails closed."""
+    import src.live.runner as runner_mod
+
+    record_run_id = "frozen_top20_v2_guard_added_20261224"
+    settings, _, _, now = _seed_run_cycle_artifact(tmp_path, monkeypatch, record_run_id)
+    manifest = runner_mod._current_run_manifest(settings, now)
+    del manifest["short_guard_loss_fraction"]
+    path = _manifest_path(tmp_path, record_run_id)
+    path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+
+    runner_mod._assert_run_manifest_compatible(settings)
+
+    upgraded = json.loads(path.read_text(encoding="utf-8"))
+    assert upgraded["short_guard_loss_fraction"] == settings.short_guard_loss_fraction
+    assert upgraded["short_guard_effective_from"]
+
+    upgraded["short_guard_loss_fraction"] = 0.2
+    path.write_text(json.dumps(upgraded, indent=2, sort_keys=True), encoding="utf-8")
+    with pytest.raises(DataIntegrityError, match=r"run manifest mismatch key=short_guard_loss_fraction"):
+        runner_mod._assert_run_manifest_compatible(settings)

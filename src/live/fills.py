@@ -12,7 +12,7 @@ import pandas as pd
 from src.common.parquet_io import read_parquet_or_quarantine, write_parquet_atomic
 from src.common.paths import DATA_DIR
 
-FILL_REASONS: frozenset[str] = frozenset({"maker_fill", "backstop_taker", "timeout_taker", "residual", "obsolete", "immediate_taker", "orphan_settlement", "recovered_fill", "venue_force_close"})
+FILL_REASONS: frozenset[str] = frozenset({"maker_fill", "backstop_taker", "timeout_taker", "residual", "obsolete", "immediate_taker", "orphan_settlement", "recovered_fill", "venue_force_close", "short_guard"})
 
 __all__ = ["FILL_REASONS", "_FILL_COLUMNS", "FillEvent", "append_fills", "default_fills_dir", "load_fills"]
 

@@ -385,10 +385,10 @@ def test_source_module_size_budget() -> None:
         # Cycle phases stay co-located to preserve runtime module-global test seams;
         # explicit phase contracts add lines while reducing orchestration complexity.
         # spec 17: venue snapshot passthrough, disabled-collection audit, genesis alert.
-        "src/live/runner.py": 2164,  # live_risk_overlay_digest for the C2 acceptance binding; C2 run-manifest overlay/haircut/role keys; ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
+        "src/live/runner.py": 2182,  # short guard booking/arming calls and manifest key; live_risk_overlay_digest for the C2 acceptance binding; C2 run-manifest overlay/haircut/role keys; ML tilt run-manifest keys and append-only model check; exec depth readiness gate wiring; paper tape feed lifecycle and execution latency audit (warn threshold); read-only manifest check for the deploy preflight.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
         "src/live/scheduler.py": 1189,  # C2 follower refresh wait and shared-writer skips; IP-ban aware retry backoff; pre-release kline prefetch slots.
-        "src/live/alerting.py": 711,  # C2 follower run-id alert prefix and dedupe key; ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).
+        "src/live/alerting.py": 729,  # short guard triggered/stale-plan cards; C2 follower run-id alert prefix and dedupe key; ML tilt staged boundary events (scheduled and model-ready NOTICE, job-status WARN copy).
         # Shared post/unknown-submission primitives retain the executor lifecycle and contracts.
         "src/live/executor.py": 2237,  # flip close-leg gate, window budget, identity guard; paper tape-through fills.
         "src/live/tax_ledger.py": 1209,
@@ -422,7 +422,7 @@ def test_source_module_size_budget() -> None:
         # LiveSettings resolved path accessors (spec 20) stay on the settings model
         # so call-site default seams keep resolving lazily at call time.
         # spec 17: live modes skip run-scoped tax ledger derivation (account-scoped venue ledger).
-        "src/live/settings.py": 821,  # C2 follower role gate, vol-aware clip ref and Kelly haircut settings; ML tilt model dir with mainnet refusal; exec depth readiness gate timeout; paper tape (incl. its own aggTrade stream URL) and release-latency settings.
+        "src/live/settings.py": 845,  # short guard loss fraction, slippage and plan path; C2 follower role gate, vol-aware clip ref and Kelly haircut settings; ML tilt model dir with mainnet refusal; exec depth readiness gate timeout; paper tape (incl. its own aggTrade stream URL) and release-latency settings.
         # Drill transport-fault scenarios share one wire-record helper set; splitting would duplicate it.
         "src/live/testnet_drill/scenarios/transport_faults.py": 710,
         # ML tilt (C1) research path: model-dir request field, scoring-range bound and digest guards.
@@ -498,7 +498,7 @@ def test_no_function_exceeds_length_budget() -> None:
     budget = 250
     # frozen at measured size; growth fails, shrink requires deleting/lowering the entry.
     frozen = {
-        "src/live/runner.py::run_shadow_cycle": 434,  # exec depth readiness gate wiring; paper tape feed and latency audit.
+        "src/live/runner.py::run_shadow_cycle": 446,  # short guard booking and arming calls; exec depth readiness gate wiring; paper tape feed and latency audit.
         # spec 17: mainnet refuse-to-start gate (fail loud before any venue call).
         "src/live/scheduler.py::run_daemon": 371,  # follower prune resolution (+1 line); pre-release prefetch slot loop; ML tilt staged boundary alert loop (+4 lines over the retrain-due block).
         "src/live/strategy_signal.py::run_strategy_signal_step": 347,  # C2 vol-aware clip and Kelly haircut policy (+9 lines); ML tilt warm-up panel and boundary report; next-boundary trainable_from (+4 lines); phase timing line (+5 lines); scaled shadow sizing context persistence (+8 lines).

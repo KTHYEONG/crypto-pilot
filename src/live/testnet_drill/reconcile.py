@@ -248,7 +248,7 @@ def _venue_positions(client: Any, symbols: tuple[str, ...]) -> dict[str, Decimal
     return positions
 
 
-_ORDER_FILL_KINDS = frozenset({"execution", "recovered", "orphan_settlement"})
+_ORDER_FILL_KINDS = frozenset({"execution", "recovered", "orphan_settlement", "short_guard"})
 # Journaled position adjustments without a venue order (operator resync, adopted force-close): they move the
 # position fold (R1) but have no userTrades counterpart, so they stay out of trade parity (R3).
 _ADJUSTMENT_KINDS = frozenset({"operator_resync", "venue_force_close"})

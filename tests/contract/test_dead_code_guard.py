@@ -227,7 +227,8 @@ RETIRED_SYMBOLS: Final[tuple[tuple[str, str], ...]] = (
 )
 RETIRED_LITERALS: Final[tuple[tuple[str, frozenset[str]], ...]] = (
     # The insurance mirror names the upstream Vision dataset; it does not revive the retired mark dependency.
-    ("markPriceKlines", frozenset({"src/application/ops/gdrive_cleanup.py", "src/market_data/mirror/datasets.py"})),
+    # The short guard judges its trigger on the mark price (the venue's liquidation basis); valuation stays on trade closes.
+    ("markPriceKlines", frozenset({"src/application/ops/gdrive_cleanup.py", "src/live/short_guard_cycle.py", "src/market_data/mirror/datasets.py"})),
 )
 CROSS_PACKAGE_PRIVATE_ALLOWLIST: Final[frozenset[tuple[str, str, str]]] = frozenset(
     {

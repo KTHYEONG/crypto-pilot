@@ -524,6 +524,20 @@ def _held_since(history: Sequence[PositionSnapshot], symbol: str) -> pd.Timestam
     return start
 
 
+def seed_funding_watermark(state: LedgerState, symbol: str) -> LedgerState:
+    """Give a held symbol its funding watermark before an out-of-cycle exit removes it.
+
+    Accrual discovers a symbol without a watermark only while it is still held, so a position opened
+    in the last cycle and closed before the next accrual would lose the funding it earned in between.
+    """
+    if symbol in state.funding_watermarks:
+        return state
+    since = _held_since(state.position_history, symbol)
+    if since is None:
+        return state
+    return _evolve(state, funding_watermarks={**state.funding_watermarks, symbol: since})
+
+
 def _released_at(history: Sequence[PositionSnapshot], symbol: str) -> pd.Timestamp | None:
     last_held: int | None = None
     for idx, snap in enumerate(history):
